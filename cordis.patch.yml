@@ -1,0 +1,8 @@
+# dsh-plugin-updater — host half.
+#
+# The browser half needs no row here: package.json declares dsh.client with the
+# web platform and exports ./client. The Host row owns the local HTTP API used
+# by that browser half.
+- insert:
+    - id: plugin-updater
+      name: dsh-plugin-updater

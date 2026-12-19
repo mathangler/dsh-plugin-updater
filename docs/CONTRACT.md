@@ -1,0 +1,247 @@
+# dsh-plugin-updater internal contract
+
+This document is the implementation contract between the Host and Client halves.
+It is not end-user documentation.
+
+## Ownership
+
+- `lib/index.js`, `lib/core.js`, `lib/host.js`: Host half (Cordis plugin + local HTTP API + update state machine).
+- `lib/client.js`: browser half (classic ModuleLoader script, React UI).
+- `test/`, docs, package metadata: Lead.
+
+All visible UI text is localized Chinese/English. Source code comments may be English.
+The plugin must never import another Harness Client package, modify another plugin's DOM, or write profile files itself.
+
+## Host API
+
+- Route prefix: `/plugin-updater` registered with `ctx.webServer.register({kind:'prefix', path, auth:'required', ...})`.
+- Only `POST`, `content-type: application/json`, bounded body (<= 64 KiB), and `peer.principal.kind === 'owner'`.
+- Response envelope: `{ok:true,value}` or `{ok:false,error:{code,message}}`.
+- Endpoints are exactly the names below. The Client uses `fetch('/plugin-updater/' + endpoint, ...)`.
+
+### BundleSummary
+
+```ts
+{
+  name: string,
+  version: string,
+  enabled: boolean,
+  source: string,
+  repo: { owner: string, repo: string },
+  mode: 'rolling' | 'pinned',
+  commit?: string, // present for pinned GitHub source
+}
+```
+
+Supported source grammar is deliberately narrow:
+
+- `github:owner/repo` (rolling)
+- `github:owner/repo#<40 lowercase/uppercase hex>` (pinned)
+
+Owner/repo match `/^[A-Za-z0-9_.-]+$/`. The source must be the `BundleInfo.source` of a profile-installed, non-official bundle with `availability === 'profile'`. Npm registry, local/link/path, tarball, official/installation, private/other hosts, branch/tag refs and monorepo subpaths are unsupported. The browser must render nothing for unsupported subjects, except the special self-unpinned hint below.
+
+### `inspect` — local only, never network
+
+Request: `{ name }`
+
+Response:
+
+```ts
+{
+  supported: boolean,
+  self: boolean,
+  selfUnpinned?: boolean,
+  code?: string,
+  bundle?: BundleSummary,
+  job?: JobSnapshot | null,
+}
+```
+
+- Supported means buttons can be shown.
+- The updater's own bundle (`name === 'dsh-plugin-updater'`):
+  - pinned: supported, `self:true`, mode `self`.
+  - rolling: `supported:false, self:true, selfUnpinned:true`. Client shows a compact hint to reinstall a pinned commit instead of buttons.
+- Other unsupported/invalid/absent bundles: `supported:false` with a diagnostic code, no UI.
+
+### `check` — manual network check
+
+Request: `{ name }`
+
+Response variants:
+
+```ts
+{ status:'unsupported', code:string, detail?:string }
+{ status:'up-to-date', bundle:BundleSummary, checkedAt:number,
+  head:{ branch:string, commit:string, version:string } }
+{ status:'update-available', bundle:BundleSummary, checkedAt:number,
+  mode:'atomic'|'migrate'|'self',
+  target:{ version:string, commit:string, spec:string, branch:string } }
+{ status:'blocked', bundle:BundleSummary, code:string,
+  detail?:string, target?:{version?:string, commit?:string, branch?:string},
+  requirements?:Record<string,string> }
+```
+
+`blocked` codes include `prerelease`, `incompatible`, `not-bundle`, `name-mismatch`,
+`version-invalid`, `invalid-manifest`, `old-commit-unavailable`.
+
+A transport or lookup failure uses the envelope `{ok:false,error:{code,message}}` on the HTTP route;
+when the Client helper flattens that envelope for display it may treat it as
+`{status:'error', code, message}`. Codes include `network`, `github-unreachable`, `manifest-too-large`,
+`manifest-invalid`, `manager-unavailable`, `unknown`.
+
+Rules:
+
+1. Resolve public GitHub default branch HEAD with `git ls-remote --symref https://github.com/<owner>/<repo>.git HEAD` (no shell, no prompt, timeout) and read `package.json` at that **full commit** from raw.githubusercontent.com (bounded size, timeout).
+2. Candidate must have the same package name, valid semver version, be strictly newer than installed, be non-prerelease, declare a DSH bundle, and pass compatibility against the running DSH version using DSH's rule: own `engines.dsh` decides alone when present; else every `peerDependencies` name equal to `@deepseek-ai/dsh` or starting `@deepseek-ai/dsh-` must match. Use `includePrerelease:true` and `semver.satisfies`. `workspace:^`, `workspace:~`, `workspace:*` are allowed for peer deps only and mean the running version. Respect exact `name@version` exemptions from `pluginManager.listVersionExemptions()`. Malformed fields are blocked, not crashes.
+3. If candidate semver is <= installed: up-to-date (even if that HEAD happens to be a prerelease).
+4. Target spec is always `github:<owner>/<repo>#<head commit>` (the newest default-branch commit at check time).
+5. For rolling non-self bundles, `check` must verify the installed commit can be recovered from `<profileDir>/pnpm-lock.yaml` before returning update-available. Verify the importer dependency for `name` has the rolling source as specifier and its resolved tarball points at the same owner/repo with a 40-hex commit; verify the package record version equals the installed version. If not, return blocked `old-commit-unavailable`; never offer an update without a recovery point.
+6. `mode` is `migrate` for rolling non-self, `atomic` for pinned non-self, `self` for pinned self.
+7. No caching and no background check. Each call reads the live installed bundle first. A check never changes profile state.
+
+### `update/start`
+
+Request:
+
+```ts
+{
+  name: string,
+  expected: {
+    fromVersion: string,
+    targetVersion: string,
+    commit: string,
+    spec: string,
+    mode: 'atomic'|'migrate'|'self'
+  },
+  requestId?: string
+}
+```
+
+`requestId` is a Client-generated UUID. The Client MUST generate it, persist its self-update
+pending record with that exact id, and then send it here, so an unloaded old UI cannot lose the
+only identifier. The Host validates the UUID shape (non-UUID is refused as `invalid-request-id`),
+uses it as the job's `requestId`, and passes it to DSH `updateBundle`/install operations. If a
+different active job already uses the id, return the busy result. If omitted, the Host generates
+one. The same job `requestId` is reused for an approved-build retry of that job (the previous DSH
+operation has settled). The Client prefers `job.requestId` from the response if it differs.
+
+Before any mutation, re-run a fresh Check. Refuse without changing anything if the target/current details no longer match `expected`, returning
+`{started:false, stale:true, check:CheckResponse}`. If another active job exists for `name`, return `{started:false, busy:true, job:JobSnapshot}`.
+
+Otherwise create a job with a random request id and return `{started:true, job:JobSnapshot}` immediately; the update continues in the background and is polled with `job`. **Do not await the whole update in the HTTP handler.** The Host service must own the async work.
+
+### `job`
+
+Request `{ jobId }`. Response `{job: JobSnapshot | null}`. Unknown/expired jobs are `null`.
+
+### `job/approve`
+
+Request `{ jobId, builds: string[] }`.
+
+- Allowed only while job.state is `awaiting-builds`.
+- `builds` must be exactly the job's pending set after sorting/deduplicating; otherwise return `{ok:false, error:{code:'invalid-builds', ...}}` via the envelope helper (Host handler may throw a typed error).
+- Resume the same job with explicit DSH `approvedBuilds`, returning the updated JobSnapshot.
+- Never pass `approvedBuilds` unless this endpoint was called explicitly with the exact names.
+
+### `self-status`
+
+Request:
+
+```ts
+{
+  name: 'dsh-plugin-updater',
+  requestId: string,
+  fromVersion: string,
+  toVersion: string,
+  targetCommit: string,
+  startedAt: number
+}
+```
+
+Response:
+
+```ts
+{ status:'in-progress', installedVersion?:string }
+{ status:'succeeded', installedVersion:string, requiresRestart:boolean }
+{ status:'rolled-back', installedVersion:string }
+{ status:'unknown', installedVersion?:string }
+```
+
+The Client generates `requestId`, persists a pending self-update record in `localStorage`
+**before** calling `update/start`, and sends the same id there. After HMR/new UI load it calls
+`self-status` until terminal. While our Host route is unloaded during the gap between removal and
+reinstallation, the Client treats HTTP/transport/404 failures or a non-envelope response for this
+endpoint as `in-progress` and keeps polling (bounded), not as a terminal error.
+
+This endpoint uses `pluginManager.waitForInstall(requestId)` (active target installation) plus
+fresh `listBundles` and in-memory jobs. It must not classify the old version as rolled back while
+an active job in this Host is still running. If the job map vanished because the old Host was
+unloaded, old version stable + no active job means rolled back; missing bundle is still in-progress;
+target version + matching repo/commit means succeeded. During polling, return promptly rather than
+waiting minutes on `waitForInstall` (bounded race); repeated calls are expected.
+
+### JobSnapshot
+
+```ts
+{
+  id: string,
+  name: string,
+  requestId: string,
+  mode: 'atomic'|'migrate'|'self',
+  fromVersion: string,
+  toVersion: string,
+  targetCommit: string,
+  targetSpec: string,
+  enabled: boolean,
+  state: 'running'|'awaiting-builds'|'succeeded'|'failed',
+  phase: 'preparing'|'removing'|'installing'|'restoring'|'verifying'|'waiting-approval'|'done',
+  pendingBuilds?: string[],
+  rollback?: { attempted: boolean, succeeded: boolean, version?: string, detail?: string },
+  requiresRestart?: boolean,
+  installedVersion?: string,
+  error?: { code: string, message: string, detail?: string },
+  startedAt: number,
+  finishedAt?: number,
+}
+```
+
+`state` is authoritative. `phase` is for progress copy. Keep recent jobs in memory for at least 30 minutes; an active job is returned by `inspect.job` for its package. The UI polls `job` every ~500ms.
+
+## Update workflows
+
+### Atomic (pinned non-self)
+
+1. Call `pluginManager.updateBundle(name, targetVersion, {spec:targetSpec, requestId})`.
+2. Success only when the install step's `ChangeResult.application` is `applied` or `restart-required`, and fresh `listBundles` confirms target version.
+3. Pending build scripts: target install failed with non-empty `pendingBuilds`; old pinned version was restored (or no restore was needed) and verified installed. Set `awaiting-builds` with exact names. `job/approve` retries `updateBundle` with `approvedBuilds` and a fresh requestId. Never auto-approve.
+4. Restore failure or a non-pending failure is `failed`; include rollback status. Do not offer build retry when rollback failed or the old version is not installed.
+
+### First migration (rolling non-self)
+
+1. Before removing, obtain exact old commit from the verified lockfile entry (same checks as `check`).
+2. Snapshot bundle.enabled. `phase:'removing'`, call `pluginManager.removeBundle(name)`; stop on failed/cancelled removal. If the bundle is actually absent after a failed/cancelled removal, still attempt recovery.
+3. `phase:'installing'`, call `pluginManager.installBundle(targetSpec, {enabled: original.enabled, expected:{name, version:targetVersion}, requestId})`.
+4. On target success (applied/restart-required), verify installed version, pinned source, and enabled state. Success.
+5. On target failure (including pending builds), `phase:'restoring'`, call `installBundle('github:<owner>/<repo>#<oldCommit>', {enabled: original.enabled, expected:{name, version:fromVersion}})`. Verify installed old version and enabled state.
+   - If rollback succeeded and target failed because of pendingBuilds: state `awaiting-builds`, record exact names and rollback info. Approval retries through **updateBundle** with the now-pinned old source, target spec and approvedBuilds (fresh requestId).
+   - Other failure: state `failed`, record rollback result.
+   - If rollback fails: state `failed`, rollback attempted/succeeded false, `installedVersion` absent; make the critical state explicit.
+6. Successful migration leaves the target installed from its pinned spec; later updates use Atomic.
+
+### Self (pinned self)
+
+Use the Atomic call, record the job and return. The old plugin may be unloaded mid-call; the built-in manager keeps executing. Do not rely on post-await code for user-visible self-update success. The Client pending record + `self-status` owns result recovery. Approved build retry for self is inherently limited (the job map may be gone if the target was installed/rolled back); if an awaiting-builds self job is visible in the old UI, approval may be attempted; the new UI's pending result handles the final state. Before starting self, the Client must persist the pending record.
+
+## Client behavior
+
+- Register exactly one `plugins.detail.actions` entry with own id and `locale` namespace. Owner props include `subject` and standard props (`useDocumentPortal`).
+- Return null unless `subject.kind === 'bundle'`. Call `inspect` on mount/name change (local only, no network).
+- For supported bundles show compact header buttons: `检查更新`, then a short inline status, then `更新`/`更新到 vX.Y.Z` adjacent to the native uninstall button. Keep them visually aligned with native 28px-high outline buttons; use only theme tokens (no hard-coded colours) and work in light/dark.
+- Unsupported: render null. Self rolling: only a compact localized hint, no buttons.
+- Checking: disable both buttons and show checking state. Check is manual only; no mount-time network and no polling for updates.
+- `update-available`: enable update; confirmation dialog shows package, current → target, target short commit, preserved enabled state, mode-specific warning; restart/self wording as specified in the design. Revalidate via Host; stale result shows new state without starting.
+- `blocked`/`error`: compact inline result plus a dismissible details dialog or clear accessible detail; no update button action.
+- Update dialog uses `useDocumentPortal`, role dialog, aria-modal, labelled title, focus on a sensible action, Escape/backdrop only when not busy, restores focus. Running shows phase, no cancel, disables closing/repeat; warn not to close/restart. Pending builds require an explicit second approval listing exact script names and the persistent-approval warning. Success/failure/critical rollback states must be clear.
+- Poll `job` while running/awaiting. Restore the latest job from `inspect.job` on mount so navigating away/back shows progress/results. On success, refresh local bundle state. On failure with rollback, update state must reflect old version and allow a fresh check/retry.
+- Self: before start, persist a pending record in localStorage. After start/new UI load, call `self-status` until terminal. Show success or rollback notice based on it; clear the record only after terminal handling. Do not depend on the old component's promise. If update/start refuses, clear the pending record.
+- All text via locale namespace; supply English and Chinese, follow active DSH language. No `dangerouslySetInnerHTML`; error/detail strings are plain text.

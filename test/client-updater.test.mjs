@@ -1,0 +1,716 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const SOURCE_URL = new URL('../lib/client.js', import.meta.url);
+const source = readFileSync(SOURCE_URL, 'utf8');
+
+function loadClient() {
+  let registration;
+  let styleTag = null;
+  let appended = 0;
+  const context = {
+    window: {
+      __ModuleLoader__: {
+        load(value) { registration = value; },
+      },
+    },
+    document: {
+      createElement() {
+        return {
+          attributes: {},
+          textContent: '',
+          removed: false,
+          setAttribute(name, value) { this.attributes[name] = value; },
+          remove() { this.removed = true; },
+        };
+      },
+      head: {
+        appendChild(tag) {
+          styleTag = tag;
+          appended += 1;
+        },
+      },
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    Date,
+    Math,
+  };
+  vm.runInNewContext(source, context, { filename: SOURCE_URL.pathname });
+  assert.ok(registration, 'classic loader registration must run');
+  const React = {
+    createElement() { return null; },
+  };
+  const mod = registration.factory((id) => {
+    if (id === 'react') return React;
+    throw new Error('unexpected client require: ' + id);
+  });
+  return {
+    registration,
+    mod,
+    test: mod.__test,
+    context,
+    getStyleTag: () => styleTag,
+    getAppended: () => appended,
+  };
+}
+
+function plain(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function makeStore() {
+  const data = new Map();
+  return {
+    data,
+    getItem(key) { return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { data.set(key, String(value)); },
+    removeItem(key) { data.delete(key); },
+  };
+}
+
+function updateAvailable(overrides = {}) {
+  return {
+    status: 'update-available',
+    bundle: {
+      name: '@acme/demo', version: '1.0.0', enabled: true,
+      source: 'github:acme/demo#1111111111111111111111111111111111111111',
+      repo: { owner: 'acme', repo: 'demo' }, mode: 'pinned',
+    },
+    checkedAt: 1,
+    mode: 'atomic',
+    target: {
+      version: '1.2.0',
+      commit: '2222222222222222222222222222222222222222',
+      spec: 'github:acme/demo#2222222222222222222222222222222222222222',
+      branch: 'main',
+    },
+    ...overrides,
+  };
+}
+
+function runningJob(overrides = {}) {
+  return {
+    id: 'job-1',
+    name: '@acme/demo',
+    requestId: 'request-1',
+    mode: 'atomic',
+    fromVersion: '1.0.0',
+    toVersion: '1.2.0',
+    targetCommit: '2222222222222222222222222222222222222222',
+    targetSpec: 'github:acme/demo#2222222222222222222222222222222222222222',
+    enabled: true,
+    state: 'running',
+    phase: 'installing',
+    startedAt: 100,
+    ...overrides,
+  };
+}
+
+test('classic loader registration and narrow public exports', () => {
+  const { registration, mod, test: t } = loadClient();
+  assert.equal(registration.id, 'dsh-plugin-updater');
+  assert.equal(typeof registration.factory, 'function');
+  assert.deepEqual(Array.from(mod.inject), ['slots', 'locale']);
+  assert.equal(typeof mod.apply, 'function');
+  assert.equal(t.NS, 'dshPluginUpdater');
+  assert.equal(t.ENTRY_ID, 'dsh-plugin-updater');
+  assert.equal(t.API_PREFIX, '/plugin-updater');
+  assert.equal(t.SELF_PENDING_KEY, 'dsh-plugin-updater:self-pending');
+});
+
+test('source stays within the classic client boundary and theme tokens', () => {
+  const { test: t } = loadClient();
+  assert.equal(source.includes("require('@deepseek-ai/"), false);
+  assert.equal(source.includes('dangerouslySetInnerHTML'), false);
+  assert.equal(source.includes('__html'), false);
+  assert.doesNotMatch(t.CSS, /#[0-9a-fA-F]{3,8}\b/);
+  assert.doesNotMatch(t.CSS, /\brgba?\s*\(|\bhsla?\s*\(/);
+  const vars = [...t.CSS.matchAll(/var\((--[a-z0-9-]+)\)/gi)].map((match) => match[1]);
+  assert.ok(vars.length > 20);
+  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-')), vars.join(', '));
+});
+
+test('apply registers the stylesheet, bilingual locale and exactly one detail slot', () => {
+  const { mod, test: t, context, getStyleTag, getAppended } = loadClient();
+  const effectDisposers = [];
+  const effects = [];
+  const localeCalls = [];
+  const injected = [];
+  const registrations = [];
+  const ctx = {
+    effect(fn, label) {
+      const dispose = fn();
+      effectDisposers.push(dispose);
+      effects.push(label);
+    },
+    locale: {
+      register(ns, dicts) {
+        localeCalls.push({ ns, dicts });
+        return () => {};
+      },
+    },
+    slots: {
+      inject(name, callback) {
+        injected.push(name);
+        callback();
+      },
+      register(options, component) {
+        registrations.push({ options, component });
+        return () => {};
+      },
+    },
+  };
+  mod.apply(ctx);
+  assert.equal(getAppended(), 1);
+  const tag = getStyleTag();
+  assert.equal(tag.attributes['data-plugin'], 'dsh-plugin-updater');
+  assert.equal(tag.textContent, t.CSS);
+  assert.equal(localeCalls.length, 1);
+  assert.equal(localeCalls[0].ns, 'dshPluginUpdater');
+  assert.deepEqual(Object.keys(localeCalls[0].dicts).sort(), ['en', 'zh']);
+  assert.deepEqual(Array.from(injected), ['plugins.detail.actions']);
+  assert.equal(registrations.length, 1);
+  assert.deepEqual(plain(registrations[0].options), {
+    name: 'plugins.detail.actions',
+    id: 'dsh-plugin-updater',
+    order: 0,
+    locale: 'dshPluginUpdater',
+  });
+  assert.equal(typeof registrations[0].component, 'function');
+  assert.equal(context.appended, undefined);
+  for (const dispose of effectDisposers) {
+    if (typeof dispose === 'function') dispose();
+  }
+  assert.equal(tag.removed, true);
+});
+
+test('English and Chinese dictionaries have matching keys, placeholders and mapped copy', () => {
+  const { test: t } = loadClient();
+  assert.deepEqual(Object.keys(t.EN).sort(), Object.keys(t.ZH).sort());
+  for (const key of Object.keys(t.EN)) {
+    assert.equal(typeof t.EN[key], 'string', key);
+    assert.equal(typeof t.ZH[key], 'string', key);
+    assert.notEqual(t.EN[key], '', key);
+    assert.notEqual(t.ZH[key], '', key);
+    const en = [...t.EN[key].matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
+    const zh = [...t.ZH[key].matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
+    assert.deepEqual(en, zh, 'placeholder mismatch in ' + key);
+  }
+  for (const map of [t.BLOCKED_KEYS, t.ERROR_KEYS, t.MODE_KEYS, t.PHASE_KEYS]) {
+    for (const key of Object.values(map)) assert.ok(Object.hasOwn(t.EN, key), key);
+  }
+  const used = new Set([...source.matchAll(/\btr\('([A-Za-z0-9]+)'/g)].map((m) => m[1]));
+  for (const key of used) assert.ok(Object.hasOwn(t.EN, key), 'missing locale key ' + key);
+  assert.ok(used.size > 60);
+});
+
+test('translation falls back to English and interpolates named values', () => {
+  const { test: t } = loadClient();
+  assert.equal(t.translate(undefined, 'updateTo', { version: '2.0.0' }), 'Update to v2.0.0');
+  assert.equal(t.translate((key) => key, 'check'), 'Check updates');
+  assert.equal(t.translate(() => '本地化 {version}', 'updateTo', { version: '3.1.0' }), '本地化 3.1.0');
+  assert.equal(t.translate(() => '', 'cancel'), 'Cancel');
+});
+
+test('postJson sends only the expected POST envelope and classifies failures', async () => {
+  const { test: t } = loadClient();
+  const calls = [];
+  const okFetch = async (url, init) => {
+    calls.push({ url, init });
+    return { status: 200, text: async () => JSON.stringify({ ok: true, value: { supported: true } }) };
+  };
+  let result = await t.postJson(okFetch, 'inspect', { name: '@acme/demo' });
+  assert.deepEqual(plain(result), { ok: true, value: { supported: true } });
+  assert.equal(calls[0].url, '/plugin-updater/inspect');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.deepEqual(plain(calls[0].init.headers), { 'content-type': 'application/json' });
+  assert.equal(calls[0].init.body, '{"name":"@acme/demo"}');
+
+  result = await t.postJson(async () => ({
+    status: 409,
+    text: async () => JSON.stringify({ ok: false, error: { code: 'invalid-builds', message: 'no' } }),
+  }), 'job/approve', { jobId: 'j', builds: [] });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'invalid-builds');
+  assert.equal(result.transport, undefined);
+
+  result = await t.postJson(async () => ({ status: 404, text: async () => 'Not Found' }), 'self-status', {});
+  assert.equal(result.ok, false);
+  assert.notEqual(result.transport, true);
+  assert.match(result.error.message, /Not Found/);
+
+  result = await t.postJson(async () => ({ status: 200, text: async () => '<html>not json</html>' }), 'self-status', {});
+  assert.equal(result.ok, false);
+
+  result = await t.postJson(async () => { throw new Error('offline'); }, 'inspect', {});
+  assert.equal(result.ok, false);
+  assert.equal(result.transport, true);
+  assert.equal(result.error.code, 'network');
+
+  const aborted = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  result = await t.postJson(async () => { throw aborted; }, 'inspect', {});
+  assert.equal(result.aborted, true);
+  assert.equal(result.transport, true);
+});
+
+test('check and self-status response normalizers reject malformed payloads safely', () => {
+  const { test: t } = loadClient();
+  assert.equal(t.normalizeCheckResult(updateAvailable()).status, 'update-available');
+  assert.equal(t.normalizeCheckResult({ status: 'up-to-date' }).status, 'up-to-date');
+  assert.equal(t.normalizeCheckResult({ status: 'blocked', code: 'incompatible' }).status, 'blocked');
+  assert.deepEqual(plain(t.normalizeCheckResult({ status: 'error', code: 'network', message: 'down' })), {
+    status: 'error', code: 'network', detail: 'down',
+  });
+  assert.deepEqual(plain(t.normalizeCheckResult({ status: 'unexpected', message: 'huh' })), {
+    status: 'error', code: 'unknown', detail: 'huh',
+  });
+  assert.equal(t.normalizeCheckResult({ status: 'update-available', mode: 'atomic' }).status, 'error');
+  assert.equal(t.normalizeCheckResult(null).status, 'error');
+
+  assert.deepEqual(plain(t.normalizeSelfStatus({ status: 'in-progress' })), { status: 'in-progress' });
+  assert.deepEqual(plain(t.normalizeSelfStatus({
+    status: 'succeeded', installedVersion: '0.2.0', requiresRestart: true,
+  })), { status: 'succeeded', installedVersion: '0.2.0', requiresRestart: true });
+  assert.equal(t.normalizeSelfStatus({ status: 'succeeded', installedVersion: '0.2.0' }).requiresRestart, false);
+  assert.deepEqual(plain(t.normalizeSelfStatus({ status: 'rolled-back', installedVersion: '0.1.0' })), {
+    status: 'rolled-back', installedVersion: '0.1.0',
+  });
+  assert.equal(t.normalizeSelfStatus({ status: 'succeeded' }), null);
+  assert.equal(t.normalizeSelfStatus({ status: 'bogus' }), null);
+  assert.equal(t.normalizeSelfStatus(null), null);
+  assert.equal(t.isSelfTerminal('succeeded'), true);
+  assert.equal(t.isSelfTerminal('in-progress'), false);
+});
+
+test('debates, build names and expected update targets are normalized', () => {
+  const { test: t } = loadClient();
+  assert.deepEqual(plain(t.uniqueBuilds(['z', 'a', 'z', '', 3, 'a'])), ['a', 'z']);
+  assert.equal(t.uniqueBuilds(null).length, 0);
+  assert.equal(t.shortCommit('abcdef0123456789'), 'abcdef0');
+  const check = updateAvailable({ mode: 'migrate' });
+  assert.deepEqual(plain(t.buildExpected(check)), {
+    fromVersion: '1.0.0', targetVersion: '1.2.0',
+    commit: '2222222222222222222222222222222222222222',
+    spec: 'github:acme/demo#2222222222222222222222222222222222222222',
+    mode: 'migrate',
+  });
+  assert.equal(t.buildExpected({ ...check, target: null }), null);
+  assert.equal(t.buildExpected({ ...check, mode: 'other' }), null);
+  assert.equal(t.buildExpected({ ...check, status: 'blocked' }), null);
+});
+
+test('self pending record is persisted before polling, validated and cleared by exact id', () => {
+  const { test: t } = loadClient();
+  const store = makeStore();
+  const expected = t.buildExpected(updateAvailable({ mode: 'self' }));
+  const pending = t.selfPendingFromExpected(expected, '11111111-1111-4111-8111-111111111111', 1000);
+  assert.deepEqual(plain(pending), {
+    name: 'dsh-plugin-updater',
+    requestId: '11111111-1111-4111-8111-111111111111',
+    fromVersion: '1.0.0',
+    toVersion: '1.2.0',
+    targetCommit: '2222222222222222222222222222222222222222',
+    startedAt: 1000,
+  });
+  assert.equal(t.selfPendingFromExpected(t.buildExpected(updateAvailable()), 'id', 1), null);
+  assert.equal(t.saveSelfPending(pending, store), true);
+  assert.deepEqual(plain(t.loadSelfPending('dsh-plugin-updater', store)), plain(pending));
+  assert.equal(t.loadSelfPending('@acme/demo', store), null);
+  assert.equal(t.clearSelfPendingIf('wrong-id', store), false);
+  assert.ok(store.data.has(t.SELF_PENDING_KEY));
+  assert.equal(t.clearSelfPendingIf(pending.requestId, store), true);
+  assert.equal(store.data.has(t.SELF_PENDING_KEY), false);
+
+  store.setItem(t.SELF_PENDING_KEY, '{broken');
+  assert.equal(t.loadSelfPending('dsh-plugin-updater', store), null);
+  assert.equal(store.data.has(t.SELF_PENDING_KEY), false);
+
+  store.setItem(t.SELF_PENDING_KEY, JSON.stringify({ ...plain(pending), startedAt: 0 }));
+  assert.equal(t.loadSelfPending('dsh-plugin-updater', store), null);
+  const throwing = { setItem() { throw new Error('quota'); } };
+  assert.equal(t.saveSelfPending(pending, throwing), false);
+});
+
+test('job started by the Host keeps the same pending id or aligns to the authoritative job id', () => {
+  const { test: t } = loadClient();
+  const pending = {
+    name: 'dsh-plugin-updater', requestId: 'client-id', fromVersion: '1.0.0', toVersion: '2.0.0',
+    targetCommit: 'a'.repeat(40), startedAt: 10,
+  };
+  const job = runningJob({ name: 'dsh-plugin-updater', requestId: 'host-id', mode: 'self' });
+  assert.deepEqual(plain(t.alignPendingWithJob(pending, job)), { ...pending, requestId: 'host-id' });
+  assert.deepEqual(plain(t.alignPendingWithJob(pending, runningJob())), pending);
+});
+
+test('dialog close policy blocks running jobs and in-flight confirmations', () => {
+  const { test: t } = loadClient();
+  const base = t.makeInitialState();
+  assert.equal(t.canCloseDialog(base), true);
+  assert.equal(t.canCloseDialog({ ...base, dialog: { kind: 'confirm' }, starting: false }), true);
+  assert.equal(t.canCloseDialog({ ...base, dialog: { kind: 'confirm' }, starting: true }), false);
+  const running = runningJob();
+  assert.equal(t.canCloseDialog({ ...base, dialog: { kind: 'job' }, job: running }), false);
+  assert.equal(t.canCloseDialog({
+    ...base, dialog: { kind: 'job' }, job: runningJob({ state: 'awaiting-builds', phase: 'waiting-approval' }),
+  }), true);
+  assert.equal(t.canCloseDialog({
+    ...base, dialog: { kind: 'job' }, approving: true,
+    job: runningJob({ state: 'awaiting-builds', phase: 'waiting-approval' }),
+  }), false);
+  assert.equal(t.canCloseDialog({
+    ...base, dialog: { kind: 'job' }, job: running, jobMissing: true,
+  }), true);
+  assert.equal(t.canCloseDialog({ ...base, dialog: { kind: 'self' } }), true);
+});
+
+test('inspect restores an active job, while a terminal job stays inline for details', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = t.reducer(state, {
+    type: 'INSPECT_OK',
+    info: { supported: true, self: false, job: runningJob() },
+  });
+  assert.equal(state.inspect.phase, 'ready');
+  assert.equal(state.dialog.kind, 'job');
+  assert.equal(state.job.id, 'job-1');
+
+  state = t.makeInitialState();
+  state = t.reducer(state, {
+    type: 'INSPECT_OK',
+    info: {
+      supported: true, self: false,
+      job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
+    },
+  });
+  assert.equal(state.dialog, null);
+  assert.equal(state.job.state, 'succeeded');
+  assert.equal(t.headerDescriptor(state).key, 'statusJobSuccess');
+
+  // A background inspect refresh must never regress a terminal job back to
+  // running and reopen the blocking dialog.
+  state = t.reducer(state, {
+    type: 'INSPECT_OK',
+    info: { supported: true, self: false, job: runningJob() },
+  });
+  assert.equal(state.job.state, 'succeeded');
+  assert.equal(state.dialog, null);
+  assert.equal(t.headerDescriptor(state).key, 'statusJobSuccess');
+
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: { supported: false, code: 'npm' } });
+  assert.equal(state.inspect.value.supported, false);
+  assert.equal(state.dialog, null);
+});
+
+test('check -> confirm -> running blocks close, awaiting builds requires separate approval', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = t.reducer(state, { type: 'CHECK_START' });
+  assert.equal(state.check.status, 'checking');
+  assert.equal(t.headerDescriptor(state).key, 'statusChecking');
+  state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
+  assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
+  state = t.reducer(state, { type: 'DIALOG_OPEN_CONFIRM' });
+  assert.equal(state.dialog.kind, 'confirm');
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  assert.equal(state.starting, true);
+  assert.equal(t.canCloseDialog(state), false);
+  assert.equal(t.reducer(state, { type: 'DIALOG_CLOSE' }).dialog.kind, 'confirm');
+  state = t.reducer(state, { type: 'JOB_ACCEPTED', job: runningJob() });
+  assert.equal(state.dialog.kind, 'job');
+  assert.equal(state.starting, false);
+  assert.equal(t.reducer(state, { type: 'DIALOG_CLOSE' }).dialog.kind, 'job');
+  const awaiting = runningJob({
+    state: 'awaiting-builds', phase: 'waiting-approval', pendingBuilds: ['esbuild', 'sharp', 'esbuild'],
+  });
+  state = t.reducer(state, { type: 'JOB_POLL_OK', job: awaiting });
+  assert.equal(t.headerDescriptor(state).key, 'statusJobApproval');
+  assert.equal(t.headerDescriptor(state).params.count, 2);
+  assert.equal(t.reducer(state, { type: 'DIALOG_CLOSE' }).dialog, null);
+  state = t.reducer(state, { type: 'DIALOG_OPEN_JOB' });
+  assert.equal(state.dialog.kind, 'job');
+  state = t.reducer(state, { type: 'APPROVAL_BEGIN' });
+  assert.equal(state.approving, true);
+  assert.equal(t.reducer(state, { type: 'DIALOG_CLOSE' }).dialog.kind, 'job');
+  state = t.reducer(state, { type: 'APPROVAL_ERR', error: { code: 'invalid-builds', message: 'changed' } });
+  assert.equal(state.approving, false);
+  assert.equal(state.approvalError.code, 'invalid-builds');
+  assert.equal(t.canCloseDialog(state), true);
+  state = t.reducer(state, { type: 'APPROVAL_OK', job: runningJob({ id: 'job-1', phase: 'installing' }) });
+  assert.equal(state.approving, false);
+  assert.equal(state.job.state, 'running');
+  assert.equal(state.approvalError, null);
+});
+
+test('stale start and busy refusal never mutate the displayed job as a new start', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
+  state = t.reducer(state, { type: 'DIALOG_OPEN_CONFIRM' });
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  const stale = updateAvailable({
+    checkedAt: 2,
+    target: {
+      version: '1.3.0', commit: '3'.repeat(40),
+      spec: 'github:acme/demo#' + '3'.repeat(40), branch: 'main',
+    },
+  });
+  state = t.reducer(state, { type: 'START_STALE', check: stale });
+  assert.equal(state.starting, false);
+  assert.equal(state.dialog, null);
+  assert.equal(state.check.target.version, '1.3.0');
+  assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
+
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  state = t.reducer(state, {
+    type: 'JOB_ACCEPTED',
+    job: runningJob({ id: 'other', requestId: 'other-req' }),
+  });
+  assert.equal(state.starting, false);
+  assert.equal(state.job.id, 'other');
+  assert.equal(state.dialog.kind, 'job');
+});
+
+test('success and rollback refresh status, clear stale check and allow a fresh check after close', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = { ...state, check: updateAvailable(), dialog: { kind: 'job' }, job: runningJob() };
+  const succeeded = runningJob({
+    state: 'succeeded', phase: 'done', installedVersion: '1.2.0', requiresRestart: true,
+  });
+  let next = t.reducer(state, { type: 'JOB_POLL_OK', job: succeeded });
+  assert.equal(next.check, null);
+  assert.equal(next.dialog.kind, 'job');
+  assert.equal(t.headerDescriptor(next).key, 'statusJobRestart');
+  assert.equal(t.headerDescriptor(next).tone, 'warn');
+
+  state = t.makeInitialState();
+  state = { ...state, check: updateAvailable(), dialog: { kind: 'job' }, job: runningJob() };
+  const restored = runningJob({
+    state: 'failed', phase: 'done', fromVersion: '1.0.0', toVersion: '1.2.0',
+    installedVersion: '1.0.0',
+    rollback: { attempted: true, succeeded: true, version: '1.0.0' },
+    error: { code: 'operation-error', message: 'install failed' },
+  });
+  next = t.reducer(state, { type: 'JOB_POLL_OK', job: restored });
+  assert.equal(next.check, null);
+  assert.equal(t.headerDescriptor(next).key, 'statusJobFailedRestore');
+  assert.equal(t.headerDescriptor(next).params.version, '1.0.0');
+  assert.equal(t.canCloseDialog(next), true);
+  next = t.reducer(next, { type: 'DIALOG_CLOSE' });
+  assert.equal(next.check, null);
+  next = t.reducer(next, { type: 'CHECK_START' });
+  assert.equal(next.check.status, 'checking');
+});
+
+test('failed rollback is surfaced as the critical state and missing jobs stop polling safely', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = {
+    ...state, dialog: { kind: 'job' }, job: runningJob({
+      state: 'failed',
+      phase: 'done',
+      rollback: { attempted: true, succeeded: false, detail: 'old bundle vanished' },
+      error: { code: 'operation-error', message: 'target install failed' },
+    }),
+  };
+  assert.equal(t.headerDescriptor(state).key, 'statusCritical');
+  assert.equal(t.headerDescriptor(state).tone, 'error');
+
+  state = t.makeInitialState();
+  state = {
+    ...state, dialog: { kind: 'job' }, job: runningJob(),
+    check: updateAvailable(),
+  };
+  state = t.reducer(state, { type: 'JOB_MISSING', jobId: 'job-1' });
+  assert.equal(state.jobMissing, true);
+  assert.equal(t.canCloseDialog(state), true);
+  assert.equal(t.headerDescriptor(state).key, 'statusJobUnknown');
+  assert.equal(t.canCloseDialog(t.reducer(state, { type: 'DIALOG_CLOSE' })), true);
+});
+
+test('approval error is cleared by a successful approval and job error is preserved', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  state = {
+    ...state,
+    dialog: { kind: 'job' },
+    job: runningJob({ state: 'awaiting-builds', phase: 'waiting-approval', pendingBuilds: ['a'] }),
+  };
+  state = t.reducer(state, { type: 'APPROVAL_BEGIN' });
+  state = t.reducer(state, { type: 'APPROVAL_ERR', error: { code: 'network', message: 'offline' } });
+  state = t.reducer(state, { type: 'APPROVAL_BEGIN' });
+  state = t.reducer(state, { type: 'APPROVAL_OK', job: { ...state.job, state: 'running', phase: 'installing' } });
+  assert.equal(state.approvalError, null);
+  assert.equal(state.job.state, 'running');
+});
+
+test('self pending is opened for recovery, aligned with the Host id and cleared only by terminal status', () => {
+  const { test: t } = loadClient();
+  const pending = {
+    name: 'dsh-plugin-updater',
+    requestId: '11111111-1111-4111-8111-111111111111',
+    fromVersion: '0.1.0', toVersion: '0.2.0', targetCommit: 'a'.repeat(40), startedAt: 500,
+  };
+  let state = t.makeInitialState();
+  state = t.reducer(state, { type: 'INSPECT_OK', info: { supported: true, self: true } });
+  state = t.reducer(state, { type: 'SELF_PENDING_SET', pending, resetStatus: true, open: false });
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  assert.equal(state.dialog, null);
+  assert.equal(t.headerDescriptor(state).key, 'statusStarting');
+
+  const hostJob = runningJob({
+    name: 'dsh-plugin-updater', requestId: 'host-used-id', mode: 'self',
+    fromVersion: '0.1.0', toVersion: '0.2.0',
+  });
+  state = t.reducer(state, { type: 'JOB_ACCEPTED', job: hostJob });
+  assert.equal(state.selfPending.requestId, 'host-used-id');
+  assert.equal(state.dialog.kind, 'job');
+  assert.equal(t.headerDescriptor(state).key, 'statusJobRunning');
+
+  state = t.reducer(state, {
+    type: 'SELF_STATUS', value: { status: 'in-progress' }, record: state.selfPending, open: true,
+  });
+  assert.equal(state.selfPending.requestId, 'host-used-id');
+  assert.equal(state.job.state, 'running');
+
+  state = t.reducer(state, {
+    type: 'SELF_STATUS',
+    value: { status: 'succeeded', installedVersion: '0.2.0', requiresRestart: true },
+    record: state.selfPending,
+    open: true,
+  });
+  assert.equal(state.selfPending, null);
+  assert.equal(state.selfStatus.status, 'succeeded');
+  assert.equal(state.dialog.kind, 'self');
+  assert.equal(t.headerDescriptor(state).key, 'statusSelfRestart');
+  assert.equal(t.headerDescriptor(state).tone, 'warn');
+});
+
+test('self recovery timeout is bounded, visible and retryable without dropping the record', () => {
+  const { test: t } = loadClient();
+  const pending = {
+    name: 'dsh-plugin-updater', requestId: 'p', fromVersion: '0.1.0', toVersion: '0.2.0',
+    targetCommit: 'b'.repeat(40), startedAt: 1,
+  };
+  let state = t.makeInitialState();
+  state = { ...state, selfPending: pending, selfRecord: pending };
+  state = t.reducer(state, {
+    type: 'SELF_STATUS_ERROR', error: { code: 'network', message: 'unreachable' }, exhausted: true,
+  });
+  assert.equal(state.selfExhausted, true);
+  assert.equal(state.selfPending.requestId, 'p');
+  assert.equal(t.headerDescriptor(state).key, 'statusSelfUnreachable');
+  state = t.reducer(state, { type: 'SELF_RETRY' });
+  assert.equal(state.selfExhausted, false);
+  assert.equal(state.selfNetError, null);
+  assert.equal(state.selfPending.requestId, 'p');
+  assert.equal(t.headerDescriptor(state).key, 'statusSelfInProgress');
+});
+
+test('self-status terminal result is authoritative over a stale running/missing job', () => {
+  const { test: t } = loadClient();
+  const pending = {
+    name: 'dsh-plugin-updater', requestId: 'request-1', fromVersion: '0.1.0', toVersion: '0.2.0',
+    targetCommit: 'b'.repeat(40), startedAt: 1,
+  };
+  let state = t.makeInitialState();
+  state = {
+    ...state,
+    selfPending: pending,
+    selfRecord: pending,
+    job: runningJob({ name: 'dsh-plugin-updater', state: 'running' }),
+    dialog: { kind: 'job' },
+  };
+  state = t.reducer(state, {
+    type: 'SELF_STATUS',
+    value: { status: 'rolled-back', installedVersion: '0.1.0' },
+    record: pending,
+    open: true,
+  });
+  assert.equal(state.selfPending, null);
+  assert.equal(state.dialog.kind, 'self');
+  assert.equal(t.headerDescriptor(state).key, 'statusSelfRolledBack');
+  assert.equal(t.headerDescriptor(state).params.version, '0.1.0');
+});
+
+test('check errors, blocked reasons and start refusals select localized diagnostic codes', () => {
+  const { test: t } = loadClient();
+  for (const code of ['prerelease', 'incompatible', 'not-bundle', 'name-mismatch',
+    'version-invalid', 'invalid-manifest', 'old-commit-unavailable']) {
+    assert.ok(Object.hasOwn(t.EN, t.blockedMessageKey(code)));
+  }
+  assert.equal(t.blockedMessageKey('unknown-code'), 'blockedUnknown');
+  for (const code of ['network', 'github-unreachable', 'manifest-too-large', 'manager-unavailable']) {
+    assert.ok(Object.hasOwn(t.EN, t.errorMessageKey(code)));
+  }
+  assert.equal(t.errorMessageKey('unknown'), 'errUnknown');
+  assert.equal(t.errorMessageKey('other'), 'errGeneric');
+
+  let state = t.makeInitialState();
+  state = t.reducer(state, { type: 'CHECK_START' });
+  state = t.reducer(state, {
+    type: 'CHECK_RESULT', result: { status: 'blocked', code: 'incompatible', detail: 'needs x' },
+  });
+  assert.equal(t.headerDescriptor(state).key, 'statusBlocked');
+  assert.equal(t.headerDescriptor(state).details, 'check');
+
+  state = t.reducer(state, { type: 'CHECK_START' });
+  state = t.reducer(state, {
+    type: 'CHECK_RESULT', result: { status: 'error', code: 'network', detail: 'offline' },
+  });
+  assert.equal(t.headerDescriptor(state).key, 'statusCheckError');
+  assert.equal(t.headerDescriptor(state).tone, 'error');
+
+  state = t.reducer(state, { type: 'START_BEGIN' });
+  state = t.reducer(state, { type: 'START_STALE', check: { status: 'unsupported', code: 'npm' } });
+  assert.equal(state.dialog, null);
+  assert.equal(state.inspect.value, undefined);
+  // A later check-level unsupported answer hides controls only when inspect had
+  // already supplied a supported record on this mounted page.
+  let supported = t.makeInitialState();
+  supported = t.reducer(supported, { type: 'INSPECT_OK', info: { supported: true } });
+  supported = t.reducer(supported, { type: 'CHECK_RESULT', result: { status: 'unsupported', code: 'npm' } });
+  assert.equal(supported.inspect.value.supported, false);
+  assert.equal(supported.check, null);
+});
+
+test('dialog focus keys change only for meaningful modal states', () => {
+  const { test: t } = loadClient();
+  const base = t.makeInitialState();
+  assert.equal(t.dialogFocusKey(base), '');
+  assert.equal(t.dialogFocusKey({ ...base, dialog: { kind: 'confirm' } }), 'confirm|idle');
+  assert.equal(t.dialogFocusKey({ ...base, dialog: { kind: 'confirm' }, starting: true }), 'confirm|starting');
+  assert.equal(
+    t.dialogFocusKey({ ...base, dialog: { kind: 'job' }, job: runningJob({ phase: 'removing' }) }),
+    'job|running',
+  );
+  assert.equal(
+    t.dialogFocusKey({ ...base, dialog: { kind: 'job' }, job: runningJob({ phase: 'installing' }) }),
+    'job|running',
+  );
+  assert.equal(
+    t.dialogFocusKey({
+      ...base, dialog: { kind: 'job' }, approving: true,
+      job: runningJob({ state: 'awaiting-builds' }),
+    }),
+    'job|awaiting-builds|approving',
+  );
+  assert.equal(
+    t.dialogFocusKey({ ...base, dialog: { kind: 'job' }, jobMissing: true }),
+    'job|missing',
+  );
+  assert.equal(
+    t.dialogFocusKey({ ...base, dialog: { kind: 'self' }, selfExhausted: false }),
+    'self|pending|live',
+  );
+  assert.equal(
+    t.dialogFocusKey({ ...base, dialog: { kind: 'self' }, selfStatus: { status: 'succeeded' }, selfExhausted: true }),
+    'self|succeeded|exhausted',
+  );
+});

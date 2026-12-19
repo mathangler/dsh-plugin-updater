@@ -1,0 +1,103 @@
+# dsh-plugin-updater
+
+[English](README.md)
+
+一个用于 **DeepSeek Harness（DSH）中从 GitHub 安装的插件**的更新入口。在受支持的插件详情页，**检查更新**和**更新**按钮紧挨着原生**卸载**按钮。除非你主动点击，否则不会检查或安装任何东西。
+
+> 非官方第三方插件，与 DeepSeek 没有隶属或背书关系。它只使用 DSH 的公开 slot 和 `pluginManager` 服务，不自行修改 profile 文件，也不读取或改写其他插件的 DOM。
+
+## 覆盖范围
+
+| 安装来源 | 本插件是否处理 |
+| --- | --- |
+| `github:owner/repo` —— 跟随仓库默认分支 | 支持 |
+| `github:owner/repo#<40 位 commit>` —— 固定提交 | 支持 |
+| npm registry、DSH 官方 bundle、本地链接/路径、tarball、私有仓库、其他 Git 托管站、分支/标签引用、monorepo 子目录 | 不显示新增控件，继续使用原有入口 |
+
+仅支持 bundle 位于仓库根目录的**公网 GitHub** 仓库。已启用和已禁用的已安装 bundle 都可更新，更新后保持原来的启停状态。控件只出现在 bundle 详情页，不出现在单个插件行或官方插件页。不提供 agent 工具。
+
+## 使用方法
+
+打开 **Plugins → Installed**，再打开一个受支持的、从 GitHub 安装的插件。详情页头部会显示：
+
+- **检查更新**：向 GitHub 查询默认分支当前 HEAD，读取该提交的 `package.json`，判断是否有更新的稳定版且与当前 DSH 兼容。
+- **更新**：检查发现可用更新后按钮可用，按钮文字会标出目标版本。点击后先弹出确认框，确认前不会改变任何内容。
+
+只检查默认分支 **HEAD**；跳过预发布版本，不查询 GitHub Releases、标签或更新日志。若 HEAD 与当前 DSH 不兼容，会显示原因但不提供更新。版本号必须符合 SemVer；在提供更新前会校验目标清单中的 bundle 与兼容性声明。
+
+只有点击时才检查，没有轮询、后台检查或静默更新。
+
+### 跟随默认分支与固定提交
+
+跟随默认分支的 `github:owner/repo` 第一次更新不是原子操作：
+
+1. 更新器从 profile 的 `pnpm-lock.yaml` 确认当前安装的确切提交，并记录 bundle 的启停状态。
+2. 移除旧包，再安装已固定到目标提交的新包。
+3. 若目标安装或启动失败，则装回**旧提交**并恢复启停状态。
+4. 首次更新成功后，插件来源固定在新提交。后续更新由 DSH 的 `updateBundle` 执行：移除旧版、安装新版，失败时恢复旧固定版本。
+
+如果无法从锁文件确认旧提交，会在移除任何内容前拒绝更新。不能靠重新安装滚动来源 `github:owner/repo` 来恢复，因为那会重新拉取当前 HEAD，可能又拿到同一个有问题的版本。
+
+### 安装脚本审批
+
+绝不会自动批准构建或安装脚本。如果更新因为 DSH 报告待批准的构建脚本而停止，对话框会列出确切的脚本名，并要求再次明确点击**允许这些脚本并重试**。DSH 会把批准保存在 profile 的 `allowBuilds` 中；按 DSH 自身的行为，即使随后更新失败，该批准也会保留。批准前请核对脚本名。
+
+### 更新进行期间
+
+对话框会显示当前阶段，并提示更新期间不要关闭页面或重启 Host。没有取消按钮：DSH 在移除开始后无法取消更新。若更新失败，由 DSH 或首次更新恢复流程装回旧版；如果恢复也失败，对话框会明确说明，此时可能需要手动重新安装插件。请保持页面打开直到看到结果。
+
+### 更新更新器自身
+
+自更新使用 DSH 的原子 `updateBundle`，因此更新器自己必须**固定到完整 commit**（或等效的、DSH 能重建的来源）。发起前，页面会把待确认记录（请求 id、旧版、目标版、目标 commit）保存在浏览器本地存储。DSH 替换插件后，界面重新加载，再根据待确认记录和实际安装版本报告成功或已回滚。自更新时旧界面可能消失，由新界面完成结果提示。若更新器以滚动来源 `github:mathangler/dsh-plugin-updater` 安装，它的详情页只显示如何按固定 commit 重装的提示，不提供自更新按钮。
+
+## 安装
+
+要求：在 `web` profile 上运行 DSH `0.3.0-rc.4` 或兼容的 0.3 版本，Node.js 20+，`PATH` 中有 `git`，DSH 的包管理器（`pnpm`）可用。不需要发布到 npm。
+
+用固定 commit 安装，更新器自身才支持自更新：
+
+```sh
+SHA=$(git ls-remote https://github.com/mathangler/dsh-plugin-updater.git refs/heads/main | awk '{print $1}')
+dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
+```
+
+重启 DSH（例如重新运行 `dsh web`）。打开 **Plugins**，确认出现带图标的 **GitHub 插件更新**。
+
+如果所在网络无法访问 `github.com` 的 HTTPS、但已配置 SSH，可用 `git+ssh://git@github.com/mathangler/dsh-plugin-updater.git#${SHA}` 安装同一个固定提交；DSH 会把它记录为等价的规范 `github:` 来源。
+
+开发时也可以链接本地目录：
+
+```sh
+npm install
+dsh plugin --profile web add "$PWD"
+```
+
+本地目录链接按设计不属于可更新来源。这种方式下更新器仍可更新其他 GitHub 插件，但自己的详情页只提示如何按固定 commit 重新安装。
+
+## 隐私与网络
+
+检查时会向公开 GitHub REST API 请求 `GET /repos/<owner>/<repo>/commits/HEAD`（API 不可用或限流时回退到 `git ls-remote`），再从 `raw.githubusercontent.com` 读取该提交的 `package.json`（失败时回退到官方 GitHub contents API）。更新前，更新器会探测 GitHub 的 HTTPS 与 SSH `git` 连接，并选用可用的固定提交写法；安装后 DSH/pnpm 仍记录规范的 `github:` 来源。只请求公开仓库数据；不增加 GitHub token、遥测或新的凭据存储。真正的更新由 DSH 插件管理器执行，使用其已配置的包管理器、registry、Git 凭据和网络（HTTPS 不可用时会使用已有的 Git/SSH 配置）。构建脚本审批完全在本地通过 DSH 处理。
+
+## 限制
+
+- 只对公网 GitHub 根目录来源的已安装 profile bundle 提供更新。
+- 未登录的 GitHub API 限额为每小时 60 次；普通检查使用一次提交请求，并通过 raw 内容读取清单。API 失败会回退到 Git；限额耗尽时检查可能变慢，若 Git 访问也不可用则会以网络诊断失败。
+- 不处理 DSH 自身或其他内置更新器。
+- 只有默认分支 HEAD 声明了更高的稳定 SemVer 版本时才算可更新；仅移动提交但不提升版本不算更新。
+- 滚动来源的第一次更新不是原子操作，详见上文。若在该窗口中断 Host，重启后插件可能仍处于已移除状态。
+- 待批准的构建脚本提示保存在更新器的内存中；重启 Host 会丢失该提示（DSH 仍可能在之后手动重试时列出待批准脚本）。
+- 目标版本可能要求重启 DSH；DSH 返回 `restart-required` 时对话框会提示。
+
+## 开发
+
+```sh
+npm install
+npm test        # 单元测试
+npm run check   # 语法检查
+```
+
+Host 半边位于 `lib/index.js`、`lib/core.js`、`lib/host.js`；浏览器半边是经典 ModuleLoader 脚本 `lib/client.js`。Host/Client 内部契约见 [`docs/CONTRACT.md`](docs/CONTRACT.md)。测试不会修改当前 DSH profile；任何真实更新流程的验证都必须使用隔离的 DSH home/profile 和可丢弃的测试仓库。
+
+## 许可证
+
+MIT © 2026 mathangler，详见 [LICENSE](LICENSE)。

@@ -1,0 +1,21 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Plugin updater">
+  <!-- Original updater emblem: two circular arrows keep a plugin on its current
+       release, with a small fixed-orbit dot marking the checked commit. Drawn
+       transparent for Plugin Manager's own tile, with a blue gradient close to
+       the neighbouring installed plugins. -->
+  <g stroke="url(#dshPluginUpdaterArrows)" stroke-width="2.4" stroke-linecap="round">
+    <path d="M9.35 14.85A9.2 9.2 0 0 1 25.05 12.09" />
+    <path d="M26.64 21.15A9.2 9.2 0 0 1 10.95 23.91" />
+  </g>
+  <g fill="url(#dshPluginUpdaterArrows)">
+    <path d="M26.98 14.39L26.96 10.48L23.13 13.70Z" />
+    <path d="M9.02 21.61L9.03 25.52L12.87 22.30Z" />
+    <circle cx="18" cy="18" r="2" />
+  </g>
+  <defs>
+    <linearGradient id="dshPluginUpdaterArrows" x1="9" y1="9" x2="27" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67C7FE" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+</svg>

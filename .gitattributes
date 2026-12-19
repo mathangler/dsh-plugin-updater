@@ -1,0 +1,7 @@
+# Keep shipped sources byte-identical across platforms; lib/ is served as-is.
+* text=auto eol=lf
+*.svg text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.tgz binary

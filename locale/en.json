@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugin updater for GitHub",
+    "description": "Checks plugins installed from public GitHub repositories for a newer stable commit on the default branch and updates them from the plugin detail page. On supported installed bundles, “Check for updates” and “Update” appear beside “Uninstall”. Checks happen only when you click and send repository metadata requests to GitHub; nothing updates silently. The first update of a rolling github:owner/repo install removes the old package, installs a commit-pinned replacement, and restores the old commit if that fails; later updates use DSH's atomic updater. Do not close the page or restart the Host during an update. Updates that need install scripts require a second explicit approval, which DSH keeps in the profile even if the update later fails. Only public GitHub root bundles are supported; npm registry, private, local, and official plugins keep their existing controls."
+  }
+}
