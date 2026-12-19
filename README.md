@@ -2,7 +2,7 @@
 
 [中文](README.zh.md)
 
-An updates control for **GitHub-installed plugins in DeepSeek Harness (DSH)**. On a supported plugin's detail page, **Check for updates** and **Update** sit immediately beside the native **Uninstall** button. Nothing is checked or installed until you ask for it.
+An updates control for **GitHub-installed plugins in DeepSeek Harness (DSH)**. In a supported plugin's detail header, **Check for updates** and **Update** appear in the action group before the native **Uninstall** control. Nothing is checked or installed until you ask for it.
 
 > Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
 
@@ -40,7 +40,7 @@ If the old commit cannot be verified from the lockfile, the update is refused be
 
 ### Install-script approval
 
-Build or install scripts are never approved automatically. If an update stops because DSH reports pending build scripts, the dialog lists their exact names and asks for a second explicit **Allow these scripts and retry** action. DSH saves that approval in the profile's `allowBuilds`; by DSH's design the approval stays even if the update later fails. Review the script names before approving.
+Build or install scripts are never approved automatically. If an update stops because DSH reports pending build scripts, the dialog lists the exact `pendingBuilds` entries DSH reported (for a Git package, typically the package reference and tarball URL) and asks for a second explicit **Allow these scripts and retry** action. DSH saves that approval in the profile's `allowBuilds`; by DSH's design the approval stays even if the update later fails. Review those entries before approving.
 
 ### Updates while running
 

@@ -212,7 +212,7 @@ test('English and Chinese dictionaries have matching keys, placeholders and mapp
 test('translation falls back to English and interpolates named values', () => {
   const { test: t } = loadClient();
   assert.equal(t.translate(undefined, 'updateTo', { version: '2.0.0' }), 'Update to v2.0.0');
-  assert.equal(t.translate((key) => key, 'check'), 'Check updates');
+  assert.equal(t.translate((key) => key, 'check'), 'Check for updates');
   assert.equal(t.translate(() => '本地化 {version}', 'updateTo', { version: '3.1.0' }), '本地化 3.1.0');
   assert.equal(t.translate(() => '', 'cancel'), 'Cancel');
 });
@@ -511,6 +511,26 @@ test('success and rollback refresh status, clear stale check and allow a fresh c
 test('failed rollback is surfaced as the critical state and missing jobs stop polling safely', () => {
   const { test: t } = loadClient();
   let state = t.makeInitialState();
+  const preserved = runningJob({
+    state: 'failed', phase: 'done', fromVersion: '1.0.0', toVersion: '2.0.0',
+    installedVersion: '1.0.0', rollback: { attempted: false, succeeded: true, version: '1.0.0' },
+    error: { code: 'manager-unavailable', message: 'plugin manager is unavailable' },
+  });
+  assert.equal(t.headerDescriptor({ ...state, job: preserved }).key, 'statusJobFailedPreserved');
+  assert.equal(t.headerDescriptor({ ...state, job: preserved }).tone, 'warn');
+
+  // Missing rollback reports and unverified rollback attempts are both critical:
+  // neither establishes that the previous version is still usable.
+  const unreported = runningJob({
+    state: 'failed', phase: 'done', error: { code: 'unknown', message: 'unexpected failure' },
+  });
+  assert.equal(t.headerDescriptor({ ...state, job: unreported }).key, 'statusCritical');
+  const unverified = runningJob({
+    state: 'failed', phase: 'done', rollback: { attempted: false, succeeded: false },
+    error: { code: 'manager-unavailable', message: 'plugin manager disappeared' },
+  });
+  assert.equal(t.headerDescriptor({ ...state, job: unverified }).key, 'statusCritical');
+
   state = {
     ...state, dialog: { kind: 'job' }, job: runningJob({
       state: 'failed',
