@@ -532,6 +532,48 @@ test('resolveHead prefers the one-request public GitHub REST API and falls back 
   assert.equal((await malformedApi.resolveHead({ owner: 'acme', repo: 'demo' })).commit, OLD)
 })
 
+test('optional gh api transport is preferred for HEAD and manifest, with full public fallback', async () => {
+  const ghCalls = []
+  let fetched = 0
+  let gitRan = 0
+  const manifest = { name: 'demo', version: '2.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }
+  const client = createGithubClient({
+    enableGh: true,
+    runGh: async (args, options) => {
+      ghCalls.push({ args, options })
+      if (args[0] === 'repos/acme/demo/commits/HEAD') return { stdout: JSON.stringify({ sha: NEW }) }
+      return { stdout: JSON.stringify(manifest) }
+    },
+    fetchImpl: async () => { fetched += 1; return new Response('{}', { status: 200 }) },
+    runGit: async () => { gitRan += 1; return { stdout: '' } },
+  })
+  assert.deepEqual(await client.resolveHead({ owner: 'acme', repo: 'demo' }), { branch: 'HEAD', commit: NEW })
+  assert.deepEqual(await client.readManifest({ owner: 'acme', repo: 'demo', commit: NEW }), manifest)
+  assert.equal(ghCalls.length, 2)
+  assert.deepEqual(ghCalls[0].args, ['repos/acme/demo/commits/HEAD'])
+  assert.deepEqual(ghCalls[1].args, [
+    '-H', 'Accept: application/vnd.github.raw+json',
+    `repos/acme/demo/contents/package.json?ref=${NEW}`,
+  ])
+  assert.equal(fetched, 0)
+  assert.equal(gitRan, 0)
+
+  let apiFetched = 0
+  const fallback = createGithubClient({
+    enableGh: true,
+    runGh: async () => { throw new UpdaterError('github-unreachable', 'gh is not logged in') },
+    fetchImpl: async (url) => {
+      apiFetched += 1
+      if (url.includes('/commits/HEAD')) return new Response(JSON.stringify({ sha: OLD }), { status: 200 })
+      return new Response(JSON.stringify(manifest), { status: 200 })
+    },
+    runGit: async () => { throw new Error('git should not be needed when the public API works') },
+  })
+  assert.equal((await fallback.resolveHead({ owner: 'acme', repo: 'demo' })).commit, OLD)
+  assert.deepEqual(await fallback.readManifest({ owner: 'acme', repo: 'demo', commit: OLD }), manifest)
+  assert.equal(apiFetched, 2) // HEAD API + raw manifest
+})
+
 test('transportFor uses canonical github: over working HTTPS and an equivalent pinned SSH spec otherwise', async () => {
   const canonical = canonicalGitHubSpec({ owner: 'acme', repo: 'demo' }, NEW)
   const ssh = sshGitHubSpec({ owner: 'acme', repo: 'demo' }, NEW)

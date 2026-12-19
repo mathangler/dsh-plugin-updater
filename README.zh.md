@@ -76,12 +76,12 @@ dsh plugin --profile web add "$PWD"
 
 ## 隐私与网络
 
-检查时会向公开 GitHub REST API 请求 `GET /repos/<owner>/<repo>/commits/HEAD`（API 不可用或限流时回退到 `git ls-remote`），再从 `raw.githubusercontent.com` 读取该提交的 `package.json`（失败时回退到官方 GitHub contents API）。更新前，更新器会探测 GitHub 的 HTTPS 与 SSH `git` 连接，并选用可用的固定提交写法；安装后 DSH/pnpm 仍记录规范的 `github:` 来源。只请求公开仓库数据；不增加 GitHub token、遥测或新的凭据存储。真正的更新由 DSH 插件管理器执行，使用其已配置的包管理器、registry、Git 凭据和网络（HTTPS 不可用时会使用已有的 Git/SSH 配置）。构建脚本审批完全在本地通过 DSH 处理。
+当本机已安装并登录 `gh` 时，检查会使用这个已登录的 `gh` CLI（`gh api`）读取 `GET /repos/<owner>/<repo>/commits/HEAD` 与该提交的 `package.json`；更新器自身从不读取或保存你的令牌，由 `gh` 处理自己的登录。若 `gh` 不可用或未登录，则回退到未登录的公开 GitHub REST API、`raw.githubusercontent.com`、contents API 和 `git ls-remote`。更新前会探测 GitHub 的 HTTPS 与 SSH `git` 连接，并选用可用的固定提交写法；安装后 DSH/pnpm 仍记录规范的 `github:` 来源。只请求公开仓库数据；不增加遥测或新的凭据存储。真正的更新由 DSH 插件管理器执行，使用其已配置的包管理器、registry、Git 凭据和网络（HTTPS 不可用时会使用已有的 Git/SSH 配置）。构建脚本审批完全在本地通过 DSH 处理。
 
 ## 限制
 
 - 只对公网 GitHub 根目录来源的已安装 profile bundle 提供更新。
-- 未登录的 GitHub API 限额为每小时 60 次；普通检查使用一次提交请求，并通过 raw 内容读取清单。API 失败会回退到 Git；限额耗尽时检查可能变慢，若 Git 访问也不可用则会以网络诊断失败。
+- 未登录的 GitHub API 限额为每小时 60 次；有已登录的 `gh` CLI 时改用它对应的限额。若 `gh`、HTTP 端点与 Git 都不可用或受到限流，检查会以网络诊断失败；没有 `gh` 时的 raw 或 Git 回退可能使检查变慢。
 - 不处理 DSH 自身或其他内置更新器。
 - 只有默认分支 HEAD 声明了更高的稳定 SemVer 版本时才算可更新；仅移动提交但不提升版本不算更新。
 - 滚动来源的第一次更新不是原子操作，详见上文。若在该窗口中断 Host，重启后插件可能仍处于已移除状态。
