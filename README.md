@@ -1,0 +1,103 @@
+# dsh-plugin-updater
+
+[中文](README.zh.md)
+
+An updates control for **GitHub-installed plugins in DeepSeek Harness (DSH)**. On a supported plugin's detail page, **Check for updates** and **Update** sit immediately beside the native **Uninstall** button. Nothing is checked or installed until you ask for it.
+
+> Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
+
+## What it covers
+
+| Installed from | In this plugin |
+| --- | --- |
+| `github:owner/repo` — the repository's default branch, rolling | Supported |
+| `github:owner/repo#<40-character commit>` — pinned | Supported |
+| npm registry, official DSH bundles, local links/paths, tarballs, private repositories, other Git hosts, branch/tag refs, monorepo subpaths | Not shown; keep using their existing controls |
+
+Only **public GitHub** repositories with the bundle at the repository root are supported. The plugin works for enabled and disabled installed bundles; an update preserves whether the bundle was enabled. It adds controls to bundle detail pages only, not to individual plugin rows or official-plugin pages. It does not expose an agent tool.
+
+## Use
+
+Open **Plugins → Installed**, then open a supported GitHub-installed plugin. Its detail header gains:
+
+- **Check for updates** — asks GitHub for the default branch's current HEAD, reads `package.json` at that commit, and reports whether a newer stable, DSH-compatible version exists.
+- **Update** — available after a check finds one; the label names the target version. It opens a confirmation dialog before anything changes.
+
+The check is against the default branch **HEAD only**. It skips prereleases, does not inspect GitHub Releases, tags, or changelogs, and if HEAD is incompatible with the running DSH version it shows the reason without offering an update. Version numbers must follow SemVer; bundle and compatibility declarations in the target manifest are verified before an update is offered.
+
+Checks happen only on click. There is no polling, background checking, or silent update.
+
+### Rolled vs. pinned sources
+
+A rolling `github:owner/repo` source is updated for the first time in a non-atomic way:
+
+1. The updater verifies the exact installed commit from the profile's `pnpm-lock.yaml` and snapshots the bundle's enabled state.
+2. It removes the old package and installs the target commit, fixed in the dependency.
+3. If the target fails to install or fails to start, it reinstalls the **old commit** and restores the enabled state.
+4. After a successful first update, the plugin stays pinned to the new commit. Later updates use DSH's `updateBundle` flow, which removes the old version, installs the new one, and restores the old pinned version on failure.
+
+If the old commit cannot be verified from the lockfile, the update is refused before anything is removed. A rolling source cannot safely roll back by reinstalling `github:owner/repo`, because that would fetch whatever HEAD is now — possibly the same broken version.
+
+### Install-script approval
+
+Build or install scripts are never approved automatically. If an update stops because DSH reports pending build scripts, the dialog lists their exact names and asks for a second explicit **Allow these scripts and retry** action. DSH saves that approval in the profile's `allowBuilds`; by DSH's design the approval stays even if the update later fails. Review the script names before approving.
+
+### Updates while running
+
+The dialog shows the current stage and asks you not to close the page or restart the Host during an update. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
+
+### Updating the updater itself
+
+Self-update uses DSH's atomic `updateBundle`, so the updater itself must be **pinned to a full commit** (or installed as an equivalent source DSH can reconstruct). Before starting, the page saves a pending record (request id, old and target version, target commit) in browser local storage. DSH replaces the plugin; the UI reloads and reads the pending record plus the actually installed version to report success or rollback. When self-update runs, the old UI may disappear; the new UI completes the report. If the updater is installed as a rolling `github:mathangler/dsh-plugin-updater` source, it shows a hint instead of self-update buttons — reinstall it pinned as shown below.
+
+## Install
+
+Requirements: DSH `0.3.0-rc.4` or a compatible 0.3 release on the `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). No npm publication is required.
+
+Install from a pinned commit so the updater itself can self-update:
+
+```sh
+SHA=$(git ls-remote https://github.com/mathangler/dsh-plugin-updater.git refs/heads/main | awk '{print $1}')
+dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
+```
+
+Restart DSH (for example, run `dsh web` again). Then open **Plugins** and check that **Plugin updater for GitHub** appears with its icon.
+
+If `github.com` HTTPS is not reachable from your network but SSH is configured, install the same pinned commit through `git+ssh://git@github.com/mathangler/dsh-plugin-updater.git#${SHA}`; DSH records it under the equivalent canonical `github:` source.
+
+For development, a local directory can be linked instead:
+
+```sh
+npm install
+dsh plugin --profile web add "$PWD"
+```
+
+A linked directory is intentionally not an updatable source; in that setup the updater can update other GitHub plugins but its own detail page only explains how to reinstall pinned.
+
+## Privacy and network
+
+A check asks the public GitHub REST API for `GET /repos/<owner>/<repo>/commits/HEAD` (falling back to `git ls-remote` if the API is unavailable or rate-limited), then reads `package.json` at that commit from `raw.githubusercontent.com` (falling back to the official GitHub contents API). Before an update, the updater probes `git` over GitHub HTTPS and SSH and uses the pinned form that works; DSH/pnpm still records the canonical `github:` source after installation. Only public repository data is requested; no GitHub token, telemetry, or new credential store is added. Actual updates are performed by DSH's plugin manager using its configured package manager, registries, Git credentials, and network (SSH uses the existing Git/SSH configuration when HTTPS is unavailable). Build-script approval is handled entirely locally through DSH.
+
+## Limitations
+
+- Only installed profile bundles from public GitHub root specs are offered updates.
+- The unauthenticated GitHub API allows 60 requests per hour; normal checks use one commit request and read the manifest through raw content. Successful API failures fall back to Git, and an exhausted API limit can make a check slower or, when Git access is also unavailable, fail with a network diagnostic.
+- DSH's own updater and the DSH application itself are out of scope.
+- An update can only be discovered when the default branch HEAD declares a higher stable SemVer version. Moving commits without a version bump are not called updates.
+- The first update of a rolling source is not atomic; see above. Interrupting the Host during that window can leave the plugin removed even after restart.
+- A pending build-script confirmation is kept in memory by the updater; restarting the Host drops it (DSH may still list pending scripts for a later manual retry).
+- A target update may require a DSH restart. The dialog reports that when DSH supplies `restart-required`.
+
+## Development
+
+```sh
+npm install
+npm test        # unit tests
+npm run check   # syntax checks
+```
+
+The Host half lives in `lib/index.js`, `lib/core.js`, and `lib/host.js`; the browser half is the classic ModuleLoader script `lib/client.js`. The internal Host/Client contract is in [`docs/CONTRACT.md`](docs/CONTRACT.md). Tests run without changing the current DSH profile; any real update-flow verification must use an isolated DSH home/profile and disposable test repositories.
+
+## License
+
+MIT © 2026 mathangler. See [LICENSE](LICENSE).
