@@ -51,6 +51,13 @@ Response:
   supported: boolean,
   self: boolean,
   selfUnpinned?: boolean,
+  pin?: {
+    commit: string, // full commit verified from pnpm-lock.yaml
+    version: string,
+    enabled: boolean,
+    repo: { owner: string, repo: string },
+  },
+  pinDetail?: string,
   code?: string,
   bundle?: BundleSummary,
   job?: JobSnapshot | null,
@@ -60,7 +67,7 @@ Response:
 - Supported means buttons can be shown.
 - The updater's own bundle (`name === 'dsh-plugin-updater'`):
   - pinned: supported, `self:true`, mode `self`.
-  - rolling: `supported:false, self:true, selfUnpinned:true`. Client shows a compact hint to reinstall a pinned commit instead of buttons.
+  - rolling: `supported:false, self:true, selfUnpinned:true`. Inspect tries to verify the exact installed commit from `<profileDir>/pnpm-lock.yaml` and returns it as `pin` (with installed version, enabled state and repo). If verification fails, `pin` is absent and `pinDetail` explains why. Client shows a compact hint plus a **Pin current commit** button only when `pin` is present; otherwise only the hint.
 - Other unsupported/invalid/absent bundles: `supported:false` with a diagnostic code, no UI.
 
 ### `check` — manual network check
@@ -98,6 +105,18 @@ Rules:
 5. For rolling non-self bundles, `check` must verify the installed commit can be recovered from `<profileDir>/pnpm-lock.yaml` before returning update-available. Verify the importer dependency for `name` has the rolling source as specifier and its resolved tarball points at the same owner/repo with a 40-hex commit; verify the package record version equals the installed version. If not, return blocked `old-commit-unavailable`; never offer an update without a recovery point.
 6. `mode` is `migrate` for rolling non-self, `atomic` for pinned non-self, `self` for pinned self.
 7. No caching and no background check. Each call reads the live installed bundle first. A check never changes profile state.
+
+### `pin/start`
+
+Request: `{ name: 'dsh-plugin-updater', requestId?: string }`.
+
+This is a one-shot bootstrap for an unpinned installation of the updater itself, not an update:
+
+1. Only the rolling updater (`selfUnpinned:true`) with a verified `pin` candidate is eligible. Already-pinned installs are refused with `invalid-state`; a missing/unverified lockfile commit is refused with `old-commit-unavailable` before mutation.
+2. Probe GitHub HTTPS and SSH exactly as for update spec selection. If neither transport works, refuse with `github-unreachable`.
+3. Remember a pin job keyed by the validated request id, return `{started:true, requestId, commit, version}` immediately, then call DSH `installBundle(pinnedSpec, { enabled: <current enabled>, expected: { name, version }, requestId })` in the background. Use the same version and enabled state.
+4. `installBundle` may replace an existing Git package whose name is only discovered after pnpm runs. No separate removal is performed. On success DSH saves the canonical pinned `github:` source. On failure DSH restores the previous rolling files and enabled state.
+5. Return `{started:false, busy:true, requestId}` if another pin job is already running. The Client may use `self-status` with the same request/pin fields to recover after reload: `fromVersion === toVersion === pin.version`, `targetCommit === pin.commit`. Do not put pin jobs into the update `jobs` map.
 
 ### `update/start`
 
@@ -174,10 +193,12 @@ reinstallation, the Client treats HTTP/transport/404 failures or a non-envelope 
 endpoint as `in-progress` and keeps polling (bounded), not as a terminal error.
 
 This endpoint uses `pluginManager.waitForInstall(requestId)` (active target installation) plus
-fresh `listBundles` and in-memory jobs. It must not classify the old version as rolled back while
+fresh `listBundles` and in-memory jobs/pin jobs. It must not classify the old version as rolled back while
 an active job in this Host is still running. If the job map vanished because the old Host was
 unloaded, old version stable + no active job means rolled back; missing bundle is still in-progress;
-target version + matching repo/commit means succeeded. During polling, return promptly rather than
+target version + matching repo/commit means succeeded. A still-running in-memory pin job returns
+`in-progress`; after it settles, success/failure is classified from the fresh installed bundle.
+During polling, return promptly rather than
 waiting minutes on `waitForInstall` (bounded race); repeated calls are expected.
 
 ### JobSnapshot
@@ -232,16 +253,31 @@ waiting minutes on `waitForInstall` (bounded race); repeated calls are expected.
 
 Use the Atomic call, record the job and return. The old plugin may be unloaded mid-call; the built-in manager keeps executing. Do not rely on post-await code for user-visible self-update success. The Client pending record + `self-status` owns result recovery. Approved build retry for self is inherently limited (the job map may be gone if the target was installed/rolled back); if an awaiting-builds self job is visible in the old UI, approval may be attempted; the new UI's pending result handles the final state. Before starting self, the Client must persist the pending record.
 
+### Pin rolling self (one-time bootstrap)
+
+The rolling updater's detail page offers **Pin current commit** only when Inspect returned a verified
+`pin` candidate. After confirmation, the Client persists a pending record with `intent:'pin'`,
+`fromVersion === toVersion === pin.version` and `targetCommit === pin.commit` **before** calling
+`pin/start`. The same pending fields are sent to `self-status`; `fromVersion === toVersion` is valid
+for this operation. On `succeeded`, the source is pinned and the action disappears permanently for
+that installation. On `rolled-back`, the previous rolling files are intact and the Client says the
+pin did not complete (not that an update rolled back). On `unknown`, it says the state cannot be
+confirmed. After any terminal result refresh Inspect. A pin failure/refusal before start clears the
+pending record. A pin pending record has `intent:'pin'`; legacy records without `intent` mean an
+ordinary self-update.
+
 ## Client behavior
 
 - Register exactly one `plugins.detail.actions` entry with own id and `locale` namespace. Owner props include `subject` and standard props (`useDocumentPortal`).
 - Return null unless `subject.kind === 'bundle'`. Call `inspect` on mount/name change (local only, no network).
 - For supported bundles show compact header buttons: `检查更新`, then a short inline status, then `更新`/`更新到 vX.Y.Z` adjacent to the native uninstall button. Keep them visually aligned with native 28px-high outline buttons; use only theme tokens (no hard-coded colours) and work in light/dark.
-- Unsupported: render null. Self rolling: only a compact localized hint, no buttons.
+- Unsupported: render null. Self rolling with a verified `pin` candidate: show one compact hint and
+  **Pin current commit**; without the candidate show only a hint explaining that self-update needs a
+  pinned commit. The pin action is never shown for other plugins and never appears after pinning.
 - Checking: disable both buttons and show checking state. Check is manual only; no mount-time network and no polling for updates.
 - `update-available`: enable update; confirmation dialog shows package, current → target, target short commit, preserved enabled state, mode-specific warning; restart/self wording as specified in the design. Revalidate via Host; stale result shows new state without starting.
 - `blocked`/`error`: compact inline result plus a dismissible details dialog or clear accessible detail; no update button action.
 - Update dialog uses `useDocumentPortal`, role dialog, aria-modal, labelled title, focus on a sensible action, Escape/backdrop only when not busy, restores focus. Running shows phase, no cancel, disables closing/repeat; warn not to close/restart. Pending builds require an explicit second approval listing exact script names and the persistent-approval warning. Success/failure/critical rollback states must be clear.
 - Poll `job` while running/awaiting. Restore the latest job from `inspect.job` on mount so navigating away/back shows progress/results. On success, refresh local bundle state. On failure with rollback, update state must reflect old version and allow a fresh check/retry.
-- Self: before start, persist a pending record in localStorage. After start/new UI load, call `self-status` until terminal. Show success or rollback notice based on it; clear the record only after terminal handling. Do not depend on the old component's promise. If update/start refuses, clear the pending record.
+- Self: before start, persist a pending record in localStorage. After start/new UI load, call `self-status` until terminal. Show success or rollback notice based on it; clear the record only after terminal handling. Do not depend on the old component's promise. If update/start refuses, clear the pending record. The pin action uses the same recovery mechanism with `intent:'pin'`, but reports pin-specific success/failure wording.
 - All text via locale namespace; supply English and Chinese, follow active DSH language. No `dangerouslySetInnerHTML`; error/detail strings are plain text.

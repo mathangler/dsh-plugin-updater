@@ -406,6 +406,189 @@ test('inspect handles self pinned, self rolling hint, unsupported sources and ab
   await assert.rejects(() => noManager.inspect({}), /name must be a non-empty string/)
 })
 
+test('inspect exposes a verified self-pin candidate without touching GitHub', async (t) => {
+  const bundle = makeBundle({
+    name: SELF_NAME,
+    version: '0.1.2',
+    source: `github:acme/${SELF_NAME}`,
+  })
+  const github = fakeGithub({ head: new Error('network must not be used') })
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME,
+    owner: 'acme',
+    repo: SELF_NAME,
+    version: '0.1.2',
+    commit: OLD,
+  }))
+  const res = await makeUpdater({
+    manager: makeManager({ bundles: [bundle] }).manager,
+    github,
+    profileDir,
+  }).inspect({ name: SELF_NAME })
+  assert.equal(res.selfUnpinned, true)
+  assert.deepEqual(res.pin, {
+    commit: OLD,
+    version: '0.1.2',
+    enabled: true,
+    repo: { owner: 'acme', repo: SELF_NAME },
+  })
+  assert.equal(github.calls.length, 0)
+
+  const noLock = await makeUpdater({
+    manager: makeManager({ bundles: [bundle] }).manager,
+    github,
+    profileDir: await tempProfile(t),
+  }).inspect({ name: SELF_NAME })
+  assert.equal(noLock.selfUnpinned, true)
+  assert.equal(noLock.pin, undefined)
+  assert.match(noLock.pinDetail, /pnpm-lock\.yaml/)
+  assert.equal(github.calls.length, 0)
+})
+
+test('self-pin reinstalls the same version from its lockfile commit exactly once', async (t) => {
+  const version = '0.1.2'
+  const oldSource = `github:acme/${SELF_NAME}`
+  const pinnedSource = `github:acme/${SELF_NAME}#${OLD}`
+  const bundle = makeBundle({ name: SELF_NAME, version, enabled: true, source: oldSource })
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME, owner: 'acme', repo: SELF_NAME, version, commit: OLD,
+  }))
+  const gate = deferred()
+  const { manager, state } = makeManager({
+    bundles: [bundle],
+    installImpl: async (spec, options) => {
+      state.bundles = [{ ...bundle, source: pinnedSource }]
+      return gate.promise
+    },
+  })
+  const transports = []
+  const updater = makeUpdater({
+    manager,
+    github: fakeGithub({ head: new Error('network must not be used') }),
+    profileDir,
+    transportFor: async ({ repo, commit }) => {
+      transports.push({ repo, commit })
+      return `git+ssh://git@github.com/acme/${SELF_NAME}.git#${commit}`
+    },
+  })
+  assert.deepEqual(await updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID }), {
+    started: true,
+    requestId: CLIENT_ID,
+    commit: OLD,
+    version,
+  })
+  while (state.installCalls.length === 0) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.deepEqual(transports, [{ repo: { owner: 'acme', repo: SELF_NAME }, commit: OLD }])
+  assert.equal(state.installCalls.length, 1)
+  assert.equal(state.installCalls[0].spec, `git+ssh://git@github.com/acme/${SELF_NAME}.git#${OLD}`)
+  assert.deepEqual(state.installCalls[0].options, {
+    enabled: true,
+    expected: { name: SELF_NAME, version },
+    requestId: CLIENT_ID,
+  })
+  assert.equal(state.updateCalls.length, 0)
+  assert.equal(state.removeCalls.length, 0)
+  const statusBody = {
+    name: SELF_NAME,
+    requestId: CLIENT_ID,
+    fromVersion: version,
+    toVersion: version,
+    targetCommit: OLD,
+    startedAt: 1,
+  }
+  assert.equal((await updater.selfStatus(statusBody)).status, 'in-progress')
+  gate.resolve(applied({ target: SELF_NAME }))
+  let final
+  for (let i = 0; i < 100; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    final = await updater.selfStatus(statusBody)
+    if (final.status !== 'in-progress') break
+  }
+  assert.equal(final.status, 'succeeded')
+  assert.equal(final.installedVersion, version)
+  assert.equal(final.requiresRestart, false)
+  assert.equal(state.installCalls.length, 1)
+  await assert.rejects(
+    async () => updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID_2 }),
+    (error) => error instanceof UpdaterError && error.code === 'invalid-state',
+  )
+})
+
+test('self-pin failure keeps the rolling install and reports it as preserved', async (t) => {
+  const version = '0.1.2'
+  const bundle = makeBundle({ name: SELF_NAME, version, source: `github:acme/${SELF_NAME}` })
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME, owner: 'acme', repo: SELF_NAME, version, commit: OLD,
+  }))
+  const { manager, state } = makeManager({
+    bundles: [bundle],
+    installImpl: async () => {
+      state.bundles = [{ ...bundle }]
+      throw new Error('pnpm failed; files restored')
+    },
+  })
+  const updater = makeUpdater({
+    manager,
+    github: fakeGithub(),
+    profileDir,
+    transportFor: async ({ commit }) => `github:acme/${SELF_NAME}#${commit}`,
+  })
+  const started = await updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID })
+  assert.equal(started.started, true)
+  let final
+  for (let i = 0; i < 100; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    final = await updater.selfStatus({
+      name: SELF_NAME,
+      requestId: CLIENT_ID,
+      fromVersion: version,
+      toVersion: version,
+      targetCommit: OLD,
+      startedAt: 1,
+    })
+    if (final.status !== 'in-progress') break
+  }
+  assert.deepEqual(final, { status: 'rolled-back', installedVersion: version })
+  const pin = updater._internal.pinJobs.get(CLIENT_ID)
+  assert.equal(pin.state, 'failed')
+  assert.match(pin.error.message, /pnpm failed/)
+  const inspected = await updater.inspect({ name: SELF_NAME })
+  assert.equal(inspected.selfUnpinned, true)
+  assert.equal(inspected.pin.commit, OLD)
+})
+
+test('self-pin refuses when the current commit cannot be verified or no transport works', async (t) => {
+  const version = '0.1.2'
+  const bundle = makeBundle({ name: SELF_NAME, version, source: `github:acme/${SELF_NAME}` })
+  const github = fakeGithub()
+  const withoutLock = makeUpdater({
+    manager: makeManager({ bundles: [bundle] }).manager,
+    github,
+    profileDir: await tempProfile(t),
+  })
+  await assert.rejects(
+    async () => withoutLock.startPin({ name: SELF_NAME, requestId: CLIENT_ID }),
+    (error) => error instanceof UpdaterError && error.code === 'old-commit-unavailable' && error.status === 409,
+  )
+  assert.equal(withoutLock._internal.pinJobs.size, 0)
+  assert.equal(github.calls.length, 0)
+
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME, owner: 'acme', repo: SELF_NAME, version, commit: OLD,
+  }))
+  const { manager, state } = makeManager({ bundles: [bundle] })
+  const noTransport = makeUpdater({
+    manager, github, profileDir,
+    transportFor: async () => { throw new Error('HTTPS and SSH both failed') },
+  })
+  await assert.rejects(
+    async () => noTransport.startPin({ name: SELF_NAME, requestId: CLIENT_ID }),
+    (error) => error instanceof UpdaterError && error.code === 'github-unreachable',
+  )
+  assert.equal(state.installCalls.length, 0)
+  assert.equal(noTransport._internal.pinJobs.size, 0)
+})
+
 /* -------------------------------------------------------------------------- */
 /* check                                                                       */
 /* -------------------------------------------------------------------------- */

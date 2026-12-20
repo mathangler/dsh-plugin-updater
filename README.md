@@ -48,22 +48,34 @@ The dialog shows the current stage and asks you not to close the page or restart
 
 ### Updating the updater itself
 
-Self-update uses DSH's atomic `updateBundle`, so the updater itself must be **pinned to a full commit** (or installed as an equivalent source DSH can reconstruct). Before starting, the page saves a pending record (request id, old and target version, target commit) in browser local storage. DSH replaces the plugin; the UI reloads and reads the pending record plus the actually installed version to report success or rollback. When self-update runs, the old UI may disappear; the new UI completes the report. If the updater is installed as a rolling `github:mathangler/dsh-plugin-updater` source, it shows a hint instead of self-update buttons — reinstall it pinned as shown below.
+Self-update uses DSH's atomic `updateBundle`, so the updater itself must be **pinned to a full commit** (or installed as an equivalent source DSH can reconstruct). Before starting, the page saves a pending record (request id, old and target version, target commit) in browser local storage. DSH replaces the plugin; the UI reloads and reads the pending record plus the actually installed version to report success or rollback. When self-update runs, the old UI may disappear; the new UI completes the report. If the updater is installed as a rolling `github:mathangler/dsh-plugin-updater` source, its detail page offers the one-time **Pin current commit** action described next instead of self-update buttons.
+
+### First installation from the panel
+
+The panel's **Add plugin** field accepts `github:mathangler/dsh-plugin-updater` and can install the updater from the rolling default branch. The panel does not resolve a commit automatically. On that rolling install, the updater's own detail page offers **Pin current commit** once:
+
+1. It reads the exact currently installed commit from the profile's `pnpm-lock.yaml`.
+2. After confirmation, DSH reinstalls the **same version** through `installBundle`, fixed to that commit. The operation briefly reloads the updater and the page recovers through its pending record.
+3. On success the source is pinned, the button disappears, and normal self-updates are available. You do not need to pin again after future self-updates.
+
+The button only applies to the updater itself. Other rolling GitHub plugins already offer their first migration through **Check for updates → Update**. If the pin fails, DSH restores the previous rolling files and the button remains available for retry. A tag or branch source is not eligible: install the repository address rolling or use a full commit below, not a tag ref.
 
 ## Install
 
 Requirements: DSH `0.3.0-rc.4` or a compatible 0.3 release on the `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). No npm publication is required.
 
-Install from a pinned commit so the updater itself can self-update:
+You can install from the panel using the rolling repository address and use the one-time pin described above, or install a full commit directly so the updater is self-updatable immediately:
 
 ```sh
-SHA=$(git ls-remote https://github.com/mathangler/dsh-plugin-updater.git refs/heads/main | awk '{print $1}')
+SHA=$(gh api repos/mathangler/dsh-plugin-updater/commits/HEAD --jq .sha)
 dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
 ```
 
 Restart DSH (for example, run `dsh web` again). Then open **Plugins** and check that **Plugin updater for GitHub** appears with its icon.
 
 If `github.com` HTTPS is not reachable from your network but SSH is configured, install the same pinned commit through `git+ssh://git@github.com/mathangler/dsh-plugin-updater.git#${SHA}`; DSH records it under the equivalent canonical `github:` source.
+
+In the panel's **Add plugin** field you can also paste a full commit directly: `github:mathangler/dsh-plugin-updater#<40-character commit SHA>` (or the equivalent `git+ssh://` address). A tag name, branch name, short SHA, and the bare repository address do not satisfy the pinned form. After a panel installation, choose **Enable now** if asked.
 
 For development, a local directory can be linked instead:
 
@@ -72,7 +84,7 @@ npm install
 dsh plugin --profile web add "$PWD"
 ```
 
-A linked directory is intentionally not an updatable source; in that setup the updater can update other GitHub plugins but its own detail page only explains how to reinstall pinned.
+A linked directory is intentionally not an updatable source; in that setup the updater can update other GitHub plugins but its own detail page has no self-update controls.
 
 ## Privacy and network
 

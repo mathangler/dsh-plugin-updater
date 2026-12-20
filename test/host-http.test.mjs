@@ -74,7 +74,7 @@ function applied(extra = {}) {
 
 function fakeUpdater(overrides = {}) {
   const calls = []
-  const methods = ['inspect', 'check', 'startUpdate', 'getJob', 'approveBuilds', 'selfStatus']
+  const methods = ['inspect', 'check', 'startPin', 'startUpdate', 'getJob', 'approveBuilds', 'selfStatus']
   const updater = {}
   for (const method of methods) {
     updater[method] = async (body) => {
@@ -167,12 +167,13 @@ test('route rejects oversized bodies and unknown endpoints', async () => {
   assert.equal(calls.length, 0)
 })
 
-test('route dispatches exactly the six endpoints and wraps values in envelopes', async () => {
+test('route dispatches exactly the seven endpoints and wraps values in envelopes', async () => {
   const { updater, calls } = fakeUpdater()
   const handler = createRouteHandler({ updater })
   const requests = [
     ['inspect', { name: 'demo' }, 'inspect'],
     ['check', { name: 'demo' }, 'check'],
+    ['pin/start', { name: SELF_NAME, requestId: CLIENT_ID }, 'startPin'],
     ['update/start', { name: 'demo', expected: {} }, 'startUpdate'],
     ['job', { jobId: 'job-1' }, 'getJob'],
     ['job/approve', { jobId: 'job-1', builds: ['esbuild'] }, 'approveBuilds'],
@@ -185,7 +186,7 @@ test('route dispatches exactly the six endpoints and wraps values in envelopes',
     assert.equal(result.json.value.method, method)
     assert.deepEqual(result.json.value.echo, body)
   }
-  assert.deepEqual(calls.map((entry) => entry.method), ['inspect', 'check', 'startUpdate', 'getJob', 'approveBuilds', 'selfStatus'])
+  assert.deepEqual(calls.map((entry) => entry.method), ['inspect', 'check', 'startPin', 'startUpdate', 'getJob', 'approveBuilds', 'selfStatus'])
 })
 
 test('route maps typed updater errors to the error envelope and internal failures to 500', async () => {

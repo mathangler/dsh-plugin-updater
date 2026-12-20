@@ -312,6 +312,7 @@ test('self pending record is persisted before polling, validated and cleared by 
   assert.deepEqual(plain(pending), {
     name: 'dsh-plugin-updater',
     requestId: '11111111-1111-4111-8111-111111111111',
+    intent: 'update',
     fromVersion: '1.0.0',
     toVersion: '1.2.0',
     targetCommit: '2222222222222222222222222222222222222222',
@@ -345,6 +346,114 @@ test('job started by the Host keeps the same pending id or aligns to the authori
   const job = runningJob({ name: 'dsh-plugin-updater', requestId: 'host-id', mode: 'self' });
   assert.deepEqual(plain(t.alignPendingWithJob(pending, job)), { ...pending, requestId: 'host-id' });
   assert.deepEqual(plain(t.alignPendingWithJob(pending, runningJob())), pending);
+});
+
+test('self-pin pending has a pin intent, validates its full commit and survives storage', () => {
+  const { test: t } = loadClient();
+  const commit = 'a'.repeat(40);
+  const pin = { commit, version: '0.1.2', enabled: true, repo: { owner: 'acme', repo: 'dsh-plugin-updater' } };
+  const pending = t.selfPinPending(pin, '11111111-1111-4111-8111-111111111111', 1000);
+  assert.deepEqual(plain(pending), {
+    name: 'dsh-plugin-updater',
+    requestId: '11111111-1111-4111-8111-111111111111',
+    intent: 'pin',
+    fromVersion: '0.1.2',
+    toVersion: '0.1.2',
+    targetCommit: commit,
+    startedAt: 1000,
+  });
+  assert.equal(t.selfPinPending({ ...pin, commit: 'abc1234' }, 'id', 1), null);
+  assert.equal(t.selfPinPending({ ...pin, version: '' }, 'id', 1), null);
+  assert.equal(t.selfPinPending(pin, 'id', 0), null);
+  const store = makeStore();
+  assert.equal(t.saveSelfPending(pending, store), true);
+  assert.deepEqual(plain(t.loadSelfPending('dsh-plugin-updater', store)), plain(pending));
+
+  // Recovery records created by 0.1.2 predate this field and remain self-updates.
+  const old = plain(pending);
+  delete old.intent;
+  store.setItem(t.SELF_PENDING_KEY, JSON.stringify(old));
+  assert.equal(t.loadSelfPending('dsh-plugin-updater', store).intent, 'update');
+});
+
+test('self-pin needs a verified pin candidate and a pin job cannot steal its pending id', () => {
+  const { test: t } = loadClient();
+  const commit = 'a'.repeat(40);
+  const info = {
+    supported: false, self: true, selfUnpinned: true, code: 'self-unpinned',
+    pin: { commit, version: '0.1.2', enabled: true, repo: { owner: 'acme', repo: 'dsh-plugin-updater' } },
+  };
+  let state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info });
+  assert.equal(t.reducer(state, { type: 'DIALOG_OPEN_CONFIRM' }).dialog, null);
+  state = t.reducer(state, { type: 'DIALOG_OPEN_PIN' });
+  assert.equal(state.dialog.kind, 'pin');
+  assert.equal(t.canCloseDialog(state), true);
+
+  const noPin = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: { ...info, pin: undefined } });
+  assert.equal(t.reducer(noPin, { type: 'DIALOG_OPEN_PIN' }).dialog, null);
+
+  const pending = t.selfPinPending(info.pin, '11111111-1111-4111-8111-111111111111', 1000);
+  state = t.reducer(state, { type: 'SELF_PENDING_SET', pending, open: false, resetStatus: true });
+  state = t.reducer(state, { type: 'PIN_START_BEGIN' });
+  assert.equal(state.starting, true);
+  assert.equal(state.dialog.kind, 'pin');
+  assert.equal(t.canCloseDialog(state), false);
+  assert.equal(t.headerDescriptor(state).key, 'statusPinInProgress');
+  state = t.reducer(state, { type: 'PIN_START_FAIL', error: { code: 'github-unreachable', message: 'offline' } });
+  assert.equal(state.starting, false);
+  assert.equal(state.pinError.code, 'github-unreachable');
+  assert.equal(state.selfPending, null);
+  assert.equal(state.selfRecord, null);
+  assert.equal(state.dialog.kind, 'pin');
+  assert.equal(t.canCloseDialog(state), true);
+
+  state = { ...t.makeInitialState(), selfPending: pending, selfRecord: pending };
+  state = t.reducer(state, { type: 'PIN_STARTED' });
+  assert.equal(state.dialog.kind, 'self');
+  assert.equal(state.selfPending, pending);
+  assert.equal(t.headerDescriptor(state).key, 'statusPinInProgress');
+  const job = runningJob({ name: 'dsh-plugin-updater', requestId: 'host-id', mode: 'self' });
+  assert.deepEqual(plain(t.alignPendingWithJob(pending, job)), plain(pending));
+});
+
+test('pin recovery reports its own success, preserved rollback and unknown outcomes', () => {
+  const { test: t } = loadClient();
+  const commit = 'a'.repeat(40);
+  const pending = t.selfPinPending({ commit, version: '0.1.2' }, '11111111-1111-4111-8111-111111111111', 1000);
+  let state = { ...t.makeInitialState(), selfPending: pending, selfRecord: pending, dialog: { kind: 'self' } };
+  state = t.reducer(state, {
+    type: 'SELF_STATUS', record: pending, open: true,
+    value: { status: 'in-progress', installedVersion: '0.1.2' },
+  });
+  assert.equal(state.selfPending, pending);
+  assert.equal(t.headerDescriptor(state).key, 'statusPinInProgress');
+  assert.equal(t.headerDescriptor(state).tone, 'info');
+  state = t.reducer(state, {
+    type: 'SELF_STATUS', record: pending, open: true,
+    value: { status: 'succeeded', installedVersion: '0.1.2', requiresRestart: false },
+  });
+  assert.equal(state.selfPending, null);
+  assert.equal(state.selfRecord.intent, 'pin');
+  assert.equal(t.headerDescriptor(state).key, 'statusPinSuccess');
+  assert.equal(t.headerDescriptor(state).params.commit, 'aaaaaaa');
+  assert.equal(state.dialog.kind, 'self');
+
+  let rolled = { ...t.makeInitialState(), selfPending: pending, selfRecord: pending };
+  rolled = t.reducer(rolled, {
+    type: 'SELF_STATUS', record: pending, open: true,
+    value: { status: 'rolled-back', installedVersion: '0.1.2' },
+  });
+  assert.equal(rolled.selfPending, null);
+  assert.equal(t.headerDescriptor(rolled).key, 'statusPinFailedPreserved');
+  assert.equal(t.headerDescriptor(rolled).tone, 'warn');
+
+  let unknown = { ...t.makeInitialState(), selfPending: pending, selfRecord: pending };
+  unknown = t.reducer(unknown, {
+    type: 'SELF_STATUS', record: pending, open: true,
+    value: { status: 'unknown', installedVersion: '0.1.2' },
+  });
+  assert.equal(t.headerDescriptor(unknown).key, 'statusPinUnknown');
+  assert.equal(t.headerDescriptor(unknown).tone, 'error');
 });
 
 test('dialog close policy blocks running jobs and in-flight confirmations', () => {

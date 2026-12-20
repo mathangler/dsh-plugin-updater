@@ -48,22 +48,34 @@
 
 ### 更新更新器自身
 
-自更新使用 DSH 的原子 `updateBundle`，因此更新器自己必须**固定到完整 commit**（或等效的、DSH 能重建的来源）。发起前，页面会把待确认记录（请求 id、旧版、目标版、目标 commit）保存在浏览器本地存储。DSH 替换插件后，界面重新加载，再根据待确认记录和实际安装版本报告成功或已回滚。自更新时旧界面可能消失，由新界面完成结果提示。若更新器以滚动来源 `github:mathangler/dsh-plugin-updater` 安装，它的详情页只显示如何按固定 commit 重装的提示，不提供自更新按钮。
+自更新使用 DSH 的原子 `updateBundle`，因此更新器自己必须**固定到完整 commit**（或等效的、DSH 能重建的来源）。发起前，页面会把待确认记录（请求 id、旧版、目标版、目标 commit）保存在浏览器本地存储。DSH 替换插件后，界面重新加载，再根据待确认记录和实际安装版本报告成功或已回滚。自更新时旧界面可能消失，由新界面完成结果提示。若更新器以滚动来源 `github:mathangler/dsh-plugin-updater` 安装，它的详情页会提供下面一次性的**固定当前提交**操作，而不是自更新按钮。
+
+### 从插件面板首次安装
+
+面板的 **Add plugin** 接受 `github:mathangler/dsh-plugin-updater`，也可以据此从默认分支安装更新器。面板不会自动把来源改写成某个 commit。对于这种未固定安装，更新器自己的详情页会一次性提供 **固定当前提交**：
+
+1. 更新器从 profile 的 `pnpm-lock.yaml` 读取当前实际安装的确切提交。
+2. 确认后，DSH 通过 `installBundle` 把**同一版本**重新安装并固定到该提交。操作会短暂重载更新器，页面依靠待确认记录自动恢复并核对。
+3. 成功后来源已固定，按钮消失，可以在之后正常自更新；未来自更新不需要再次固定。
+
+这个按钮只用于更新器自己。其他未固定 GitHub 插件首次迁移时，直接用 **检查更新 → 更新** 完成固定。若固定失败，DSH 会恢复之前的未固定文件，按钮仍可重试。标签或分支来源不符合条件：请用仓库滚动地址安装，或直接用下面的完整 commit，不要用 tag 引用。
 
 ## 安装
 
 要求：在 `web` profile 上运行 DSH `0.3.0-rc.4` 或兼容的 0.3 版本，Node.js 20+，`PATH` 中有 `git`，DSH 的包管理器（`pnpm`）可用。不需要发布到 npm。
 
-用固定 commit 安装，更新器自身才支持自更新：
+可以从插件面板用仓库滚动地址安装，再使用上面的一次性固定；也可以直接用完整 commit 安装，让更新器立刻具备自更新条件：
 
 ```sh
-SHA=$(git ls-remote https://github.com/mathangler/dsh-plugin-updater.git refs/heads/main | awk '{print $1}')
+SHA=$(gh api repos/mathangler/dsh-plugin-updater/commits/HEAD --jq .sha)
 dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
 ```
 
 重启 DSH（例如重新运行 `dsh web`）。打开 **Plugins**，确认出现带图标的 **GitHub 插件更新**。
 
 如果所在网络无法访问 `github.com` 的 HTTPS、但已配置 SSH，可用 `git+ssh://git@github.com/mathangler/dsh-plugin-updater.git#${SHA}` 安装同一个固定提交；DSH 会把它记录为等价的规范 `github:` 来源。
+
+在面板的 **Add plugin** 地址栏也可以直接粘贴完整 commit：`github:mathangler/dsh-plugin-updater#<40 位 commit SHA>`（或等价的 `git+ssh://` 地址）。标签名、分支名、短 SHA 和裸仓库地址都不算固定提交。面板安装完成后，如有提示请点击 **Enable now**。
 
 开发时也可以链接本地目录：
 
@@ -72,7 +84,7 @@ npm install
 dsh plugin --profile web add "$PWD"
 ```
 
-本地目录链接按设计不属于可更新来源。这种方式下更新器仍可更新其他 GitHub 插件，但自己的详情页只提示如何按固定 commit 重新安装。
+本地目录链接按设计不属于可更新来源。这种方式下更新器仍可更新其他 GitHub 插件，但自己的详情页不提供自更新控件。
 
 ## 隐私与网络
 
