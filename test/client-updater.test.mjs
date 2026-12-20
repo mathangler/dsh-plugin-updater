@@ -456,6 +456,54 @@ test('pin recovery reports its own success, preserved rollback and unknown outco
   assert.equal(t.headerDescriptor(unknown).tone, 'error');
 });
 
+test('settled status can be dismissed while check/update stay available until the next action', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  assert.equal(t.canDismissStatus(state), false);
+  assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
+  state = t.reducer(state, { type: 'CHECK_START' });
+  assert.equal(t.canDismissStatus(state), false);
+  state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
+  assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
+  assert.equal(t.canDismissStatus(state), true);
+  assert.equal(t.isStatusDismissed(state), false);
+
+  state = t.reducer(state, { type: 'DISMISS_STATUS' });
+  assert.equal(t.isStatusDismissed(state), true);
+  assert.equal(state.check.status, 'update-available');
+  assert.equal(state.dialog, null);
+  assert.equal(t.canDismissStatus(state), true);
+  // A different version has a different identity, so a fresh result is visible.
+  assert.notEqual(
+    t.statusIdentity(t.headerDescriptor(t.reducer(state, {
+      type: 'CHECK_RESULT',
+      result: updateAvailable({ target: { ...updateAvailable().target, version: '1.3.0' } }),
+    }))),
+    state.statusDismissedKey,
+  );
+
+  state = t.reducer(state, { type: 'DIALOG_OPEN_CONFIRM' });
+  assert.equal(t.isStatusDismissed(state), false);
+  state = t.reducer(state, { type: 'DIALOG_CLOSE' });
+  state = t.reducer(state, { type: 'DISMISS_STATUS' });
+  assert.equal(t.isStatusDismissed(state), true);
+  state = t.reducer(state, { type: 'CHECK_START' });
+  assert.equal(state.statusDismissedKey, null);
+  assert.equal(t.isStatusDismissed(state), false);
+
+  assert.equal(t.canDismissStatus({ ...t.makeInitialState(), job: runningJob() }), false);
+  assert.equal(t.canDismissStatus({
+    ...t.makeInitialState(),
+    job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
+  }), true);
+  const pinPending = t.selfPinPending({ commit: 'a'.repeat(40), version: '0.1.4' }, 'id', 1000);
+  const pinState = t.reducer(
+    t.reducer(t.makeInitialState(), { type: 'SELF_PENDING_SET', pending: pinPending }),
+    { type: 'SELF_STATUS', record: pinPending, value: { status: 'in-progress' } },
+  );
+  assert.equal(t.canDismissStatus(pinState), false);
+});
+
 test('dialog close policy blocks running jobs and in-flight confirmations', () => {
   const { test: t } = loadClient();
   const base = t.makeInitialState();
