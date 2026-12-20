@@ -132,7 +132,10 @@ test('source stays within the classic client boundary and theme tokens', () => {
   assert.doesNotMatch(t.CSS, /\brgba?\s*\(|\bhsla?\s*\(/);
   const vars = [...t.CSS.matchAll(/var\((--[a-z0-9-]+)\)/gi)].map((match) => match[1]);
   assert.ok(vars.length > 20);
-  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-')), vars.join(', '));
+  // --dshpu-tone is our own alias, but every tone it holds is a DSH theme token.
+  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-') || name === '--dshpu-tone'), vars.join(', '));
+  assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-label-secondary\)/);
+  assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-state-success-primary\)/);
 });
 
 test('apply registers the stylesheet, bilingual locale and exactly one detail slot', () => {
@@ -456,13 +459,19 @@ test('pin recovery reports its own success, preserved rollback and unknown outco
   assert.equal(t.headerDescriptor(unknown).tone, 'error');
 });
 
-test('settled status can be dismissed while check/update stay available until the next action', () => {
+test('non-idle status carries its own dismissal, including while checking, without hiding actions', () => {
   const { test: t } = loadClient();
   let state = t.makeInitialState();
   assert.equal(t.canDismissStatus(state), false);
   assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
   state = t.reducer(state, { type: 'CHECK_START' });
-  assert.equal(t.canDismissStatus(state), false);
+  assert.equal(t.canDismissStatus(state), true);
+  // Hiding the progress notice does not cancel the check. Its result has a
+  // different identity, so the new result appears with its own close button.
+  let during = t.reducer(state, { type: 'DISMISS_STATUS' });
+  assert.equal(t.isStatusDismissed(during), true);
+  during = t.reducer(during, { type: 'CHECK_RESULT', result: updateAvailable() });
+  assert.equal(t.isStatusDismissed(during), false);
   state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
   assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
   assert.equal(t.canDismissStatus(state), true);
@@ -491,7 +500,7 @@ test('settled status can be dismissed while check/update stay available until th
   assert.equal(state.statusDismissedKey, null);
   assert.equal(t.isStatusDismissed(state), false);
 
-  assert.equal(t.canDismissStatus({ ...t.makeInitialState(), job: runningJob() }), false);
+  assert.equal(t.canDismissStatus({ ...t.makeInitialState(), job: runningJob() }), true);
   assert.equal(t.canDismissStatus({
     ...t.makeInitialState(),
     job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
@@ -501,7 +510,8 @@ test('settled status can be dismissed while check/update stay available until th
     t.reducer(t.makeInitialState(), { type: 'SELF_PENDING_SET', pending: pinPending }),
     { type: 'SELF_STATUS', record: pinPending, value: { status: 'in-progress' } },
   );
-  assert.equal(t.canDismissStatus(pinState), false);
+  assert.equal(t.headerDescriptor(pinState).key, 'statusPinInProgress');
+  assert.equal(t.canDismissStatus(pinState), true);
 });
 
 test('dialog close policy blocks running jobs and in-flight confirmations', () => {

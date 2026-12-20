@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-updater",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Check and update GitHub-installed DeepSeek Harness plugins from their detail page, with safe first-time migration, one-time self-pin, rollback, build-script approval, and self-update.",
   "icon": "./icon.svg",
