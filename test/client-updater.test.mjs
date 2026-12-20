@@ -132,10 +132,25 @@ test('source stays within the classic client boundary and theme tokens', () => {
   assert.doesNotMatch(t.CSS, /\brgba?\s*\(|\bhsla?\s*\(/);
   const vars = [...t.CSS.matchAll(/var\((--[a-z0-9-]+)\)/gi)].map((match) => match[1]);
   assert.ok(vars.length > 20);
-  // --dshpu-tone is our own alias, but every tone it holds is a DSH theme token.
-  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-') || name === '--dshpu-tone'), vars.join(', '));
+  // --dshpu-* are our own aliases; every color they hold is a DSH theme token.
+  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-') || name.startsWith('--dshpu-')), vars.join(', '));
   assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-label-secondary\)/);
   assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-state-success-primary\)/);
+  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-layout="row"\]\{flex-direction:row/);
+  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-layout="stack"\]\{position:relative/);
+  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-dense="true"\] \.dshpu-btnText\{display:none\}/);
+});
+
+test('header layout stays on one row only while the measured budget is sufficient', () => {
+  const { test: t } = loadClient();
+  assert.deepEqual(plain(t.chooseHeaderLayout(437)), { layout: 'row', dense: false });
+  assert.deepEqual(plain(t.chooseHeaderLayout(400)), { layout: 'row', dense: false });
+  assert.deepEqual(plain(t.chooseHeaderLayout(399)), { layout: 'stack', dense: false });
+  assert.deepEqual(plain(t.chooseHeaderLayout(337)), { layout: 'stack', dense: false });
+  assert.deepEqual(plain(t.chooseHeaderLayout(180)), { layout: 'stack', dense: false });
+  assert.deepEqual(plain(t.chooseHeaderLayout(179)), { layout: 'stack', dense: true });
+  assert.deepEqual(plain(t.chooseHeaderLayout(0)), { layout: 'stack', dense: true });
+  assert.deepEqual(plain(t.chooseHeaderLayout(Number.NaN)), { layout: 'stack', dense: true });
 });
 
 test('apply registers the stylesheet, bilingual locale and exactly one detail slot', () => {
