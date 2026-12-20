@@ -347,8 +347,40 @@ test('job started by the Host keeps the same pending id or aligns to the authori
     targetCommit: 'a'.repeat(40), startedAt: 10,
   };
   const job = runningJob({ name: 'dsh-plugin-updater', requestId: 'host-id', mode: 'self' });
-  assert.deepEqual(plain(t.alignPendingWithJob(pending, job)), { ...pending, requestId: 'host-id' });
+  assert.deepEqual(plain(t.alignPendingWithJob(pending, job)), {
+    ...pending,
+    intent: 'update',
+    requestId: 'host-id',
+    fromVersion: '1.0.0',
+    toVersion: '1.2.0',
+    targetCommit: '2222222222222222222222222222222222222222',
+  });
   assert.deepEqual(plain(t.alignPendingWithJob(pending, runningJob())), pending);
+});
+
+test('a stale terminal self job does not take over a newer pending record', () => {
+  const { test: t } = loadClient();
+  const pending = {
+    name: 'dsh-plugin-updater', requestId: 'client-id', fromVersion: '1.0.0', toVersion: '2.0.0',
+    targetCommit: 'a'.repeat(40), startedAt: 10,
+  };
+  let state = t.reducer(t.makeInitialState(), { type: 'SELF_PENDING_SET', pending });
+  const oldTerminal = runningJob({
+    name: 'dsh-plugin-updater', requestId: 'old-job', mode: 'self',
+    state: 'succeeded', phase: 'done', toVersion: '1.2.0',
+    targetCommit: '2'.repeat(40),
+  });
+  state = t.reducer(state, { type: 'INSPECT_OK', info: { supported: true, job: oldTerminal } });
+  assert.deepEqual(plain(state.selfPending), pending);
+
+  let active = t.reducer(t.makeInitialState(), { type: 'SELF_PENDING_SET', pending });
+  const otherActive = runningJob({
+    name: 'dsh-plugin-updater', requestId: 'other-tab', mode: 'self',
+    toVersion: '1.2.0', targetCommit: '2'.repeat(40),
+  });
+  active = t.reducer(active, { type: 'INSPECT_OK', info: { supported: true, job: otherActive } });
+  assert.equal(active.selfPending.requestId, 'other-tab');
+  assert.equal(active.selfPending.toVersion, '1.2.0');
 });
 
 test('self-pin pending has a pin intent, validates its full commit and survives storage', () => {
@@ -459,19 +491,17 @@ test('pin recovery reports its own success, preserved rollback and unknown outco
   assert.equal(t.headerDescriptor(unknown).tone, 'error');
 });
 
-test('non-idle status carries its own dismissal, including while checking, without hiding actions', () => {
+test('every non-idle status shows its close button, disabled while work is in progress', () => {
   const { test: t } = loadClient();
   let state = t.makeInitialState();
+  assert.equal(t.showsDismissStatus(state), false);
   assert.equal(t.canDismissStatus(state), false);
   assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
   state = t.reducer(state, { type: 'CHECK_START' });
-  assert.equal(t.canDismissStatus(state), true);
-  // Hiding the progress notice does not cancel the check. Its result has a
-  // different identity, so the new result appears with its own close button.
-  let during = t.reducer(state, { type: 'DISMISS_STATUS' });
-  assert.equal(t.isStatusDismissed(during), true);
-  during = t.reducer(during, { type: 'CHECK_RESULT', result: updateAvailable() });
-  assert.equal(t.isStatusDismissed(during), false);
+  assert.equal(t.showsDismissStatus(state), true);
+  assert.equal(t.canDismissStatus(state), false);
+  // Progress stays visible: the button is present but cannot hide the check.
+  assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
   state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
   assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
   assert.equal(t.canDismissStatus(state), true);
@@ -500,7 +530,9 @@ test('non-idle status carries its own dismissal, including while checking, witho
   assert.equal(state.statusDismissedKey, null);
   assert.equal(t.isStatusDismissed(state), false);
 
-  assert.equal(t.canDismissStatus({ ...t.makeInitialState(), job: runningJob() }), true);
+  const running = { ...t.makeInitialState(), job: runningJob() };
+  assert.equal(t.showsDismissStatus(running), true);
+  assert.equal(t.canDismissStatus(running), false);
   assert.equal(t.canDismissStatus({
     ...t.makeInitialState(),
     job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
@@ -511,7 +543,8 @@ test('non-idle status carries its own dismissal, including while checking, witho
     { type: 'SELF_STATUS', record: pinPending, value: { status: 'in-progress' } },
   );
   assert.equal(t.headerDescriptor(pinState).key, 'statusPinInProgress');
-  assert.equal(t.canDismissStatus(pinState), true);
+  assert.equal(t.showsDismissStatus(pinState), true);
+  assert.equal(t.canDismissStatus(pinState), false);
 });
 
 test('dialog close policy blocks running jobs and in-flight confirmations', () => {
@@ -833,9 +866,10 @@ test('check errors, blocked reasons and start refusals select localized diagnost
     assert.ok(Object.hasOwn(t.EN, t.blockedMessageKey(code)));
   }
   assert.equal(t.blockedMessageKey('unknown-code'), 'blockedUnknown');
-  for (const code of ['network', 'github-unreachable', 'manifest-too-large', 'manager-unavailable']) {
+  for (const code of ['network', 'github-unreachable', 'manifest-too-large', 'manifest-invalid', 'manager-unavailable']) {
     assert.ok(Object.hasOwn(t.EN, t.errorMessageKey(code)));
   }
+  assert.equal(t.errorMessageKey('manifest-invalid'), 'errManifestInvalid');
   assert.equal(t.errorMessageKey('unknown'), 'errUnknown');
   assert.equal(t.errorMessageKey('other'), 'errGeneric');
 

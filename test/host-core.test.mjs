@@ -385,6 +385,7 @@ test('inspect handles self pinned, self rolling hint, unsupported sources and ab
     [makeBundle({ source: 'github:acme/demo#main' }), 'unsupported-source'],
     [makeBundle({ source: 'github:acme/demo/subdir' }), 'unsupported-source'],
     [makeBundle({ official: true }), 'official-unsupported'],
+    [makeBundle({ readOnlyReason: 'management-required' }), 'read-only'],
     [makeBundle({ availability: 'installation' }), 'not-profile-bundle'],
     [makeBundle({ installed: false }), 'not-profile-bundle'],
     [makeBundle({ version: undefined }), 'version-invalid'],
@@ -468,7 +469,7 @@ test('self-pin reinstalls the same version from its lockfile commit exactly once
     profileDir,
     transportFor: async ({ repo, commit }) => {
       transports.push({ repo, commit })
-      return `git+ssh://git@github.com/acme/${SELF_NAME}.git#${commit}`
+      return `github:acme/${SELF_NAME}#${commit}`
     },
   })
   assert.deepEqual(await updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID }), {
@@ -480,7 +481,7 @@ test('self-pin reinstalls the same version from its lockfile commit exactly once
   while (state.installCalls.length === 0) await new Promise(resolve => setTimeout(resolve, 1))
   assert.deepEqual(transports, [{ repo: { owner: 'acme', repo: SELF_NAME }, commit: OLD }])
   assert.equal(state.installCalls.length, 1)
-  assert.equal(state.installCalls[0].spec, `git+ssh://git@github.com/acme/${SELF_NAME}.git#${OLD}`)
+  assert.equal(state.installCalls[0].spec, `github:acme/${SELF_NAME}#${OLD}`)
   assert.deepEqual(state.installCalls[0].options, {
     enabled: true,
     expected: { name: SELF_NAME, version },
@@ -934,6 +935,123 @@ test('update/start uses the client requestId throughout and refuses stale or bus
 /* Atomic workflows                                                            */
 /* -------------------------------------------------------------------------- */
 
+test('concurrent update starts cannot both reserve the same install slot after transport probes', async () => {
+  const bundle = makeBundle({ version: '1.0.0', source: `github:acme/demo#${OLD}` })
+  const gate = deferred()
+  const pendingUpdate = deferred()
+  let probes = 0
+  const { manager, state } = makeManager({
+    bundles: [bundle],
+    updateImpl: async () => pendingUpdate.promise,
+  })
+  const updater = makeUpdater({
+    manager,
+    github: fakeGithub({ manifest: goodManifest({ version: '1.1.0' }) }),
+    transportFor: async ({ repo, commit }) => {
+      assert.deepEqual(repo, { owner: 'acme', repo: 'demo' })
+      probes += 1
+      await gate.promise
+      return `github:acme/demo#${commit}`
+    },
+  })
+  const check = await updater.check({ name: 'demo' })
+  const expected = expectedFromCheck(check)
+  const first = updater.startUpdate({ name: 'demo', expected, requestId: CLIENT_ID })
+  const second = updater.startUpdate({ name: 'demo', expected, requestId: CLIENT_ID_2 })
+  while (probes < 2) await new Promise((resolve) => setTimeout(resolve, 1))
+  gate.resolve()
+  const [one, two] = await Promise.all([first, second])
+  const started = [one, two].find((result) => result.started === true)
+  const busy = [one, two].find((result) => result.started === false)
+  assert.ok(started, 'one request must own the install')
+  assert.ok(busy, 'the concurrent request must be refused')
+  assert.equal(busy.busy, true)
+  assert.equal(busy.job.id, started.job.id)
+  assert.equal(state.updateCalls.length, 1)
+  pendingUpdate.resolve({
+    from: '1.0.0', to: '1.1.0', step: 'check',
+    result: { changed: false, application: 'failed', stage: 'install', target: 'demo', error: { code: 'operation-error', diagnostic: 'test cleanup' } },
+  })
+  await settleJob(updater, started.job.id, ['failed', 'succeeded'])
+})
+
+test('concurrent self-pin starts reserve only one install after transport probes', async (t) => {
+  const version = '0.1.2'
+  const bundle = makeBundle({ name: SELF_NAME, version, source: `github:acme/${SELF_NAME}` })
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME, owner: 'acme', repo: SELF_NAME, version, commit: OLD,
+  }))
+  const gate = deferred()
+  let probes = 0
+  const { manager, state } = makeManager({
+    bundles: [bundle],
+    installImpl: async () => applied({ target: SELF_NAME }),
+  })
+  const updater = makeUpdater({
+    manager,
+    github: fakeGithub(),
+    profileDir,
+    transportFor: async ({ commit }) => {
+      probes += 1
+      await gate.promise
+      return `github:acme/${SELF_NAME}#${commit}`
+    },
+  })
+  const first = updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID })
+  const second = await updater.startPin({ name: SELF_NAME, requestId: CLIENT_ID_2 })
+  assert.deepEqual(second, { started: false, busy: true, requestId: CLIENT_ID })
+  for (let i = 0; i < 50 && probes < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 1))
+  assert.equal(probes, 1, 'the second request must not begin probing while the first is reserved')
+  gate.resolve()
+  const one = await first
+  assert.equal(one.started, true)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(state.installCalls.length, 1)
+})
+
+test('self-status stays in-progress while a self update start is still probing', async () => {
+  const bundle = makeBundle({
+    name: SELF_NAME, version: '1.0.0', source: `github:acme/${SELF_NAME}#${OLD}`,
+  })
+  const pendingUpdate = deferred()
+  const gate = deferred()
+  const { manager } = makeManager({
+    bundles: [bundle],
+    updateImpl: async () => pendingUpdate.promise,
+  })
+  const updater = makeUpdater({
+    manager,
+    github: fakeGithub({ manifest: goodManifest({ name: SELF_NAME, version: '1.1.0' }) }),
+    transportFor: async ({ commit }) => {
+      await gate.promise
+      return `github:acme/${SELF_NAME}#${commit}`
+    },
+  })
+  const check = await updater.check({ name: SELF_NAME })
+  const expected = expectedFromCheck(check)
+  const starting = updater.startUpdate({ name: SELF_NAME, expected, requestId: CLIENT_ID })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const duringProbe = await updater.selfStatus({
+    name: SELF_NAME, requestId: CLIENT_ID, fromVersion: '1.0.0', toVersion: '1.1.0',
+    targetCommit: NEW, startedAt: 1,
+  })
+  assert.equal(duringProbe.status, 'in-progress')
+  assert.equal(duringProbe.installedVersion, '1.0.0')
+  gate.resolve()
+  const started = await starting
+  assert.equal(started.started, true)
+  assert.equal(updater._internal.startingUpdates.size, 0)
+  assert.equal((await updater.selfStatus({
+    name: SELF_NAME, requestId: CLIENT_ID, fromVersion: '1.0.0', toVersion: '1.1.0',
+    targetCommit: NEW, startedAt: 1,
+  })).status, 'in-progress')
+  pendingUpdate.resolve({
+    from: '1.0.0', to: '1.1.0', step: 'check',
+    result: { changed: false, application: 'failed', stage: 'install', target: SELF_NAME, error: { code: 'operation-error', diagnostic: 'test cleanup' } },
+  })
+  await settleJob(updater, started.job.id, ['failed', 'succeeded'])
+})
+
 test('atomic success requires target verification; restart-required is preserved', async () => {
   const bundle = makeBundle({ version: '1.0.0', source: `github:acme/demo#${OLD}` })
   let targetInstalled = false
@@ -965,6 +1083,40 @@ test('atomic success requires target verification; restart-required is preserved
   assert.equal(job.phase, 'done')
   assert.equal(state.updateCalls.length, 1)
   assert.deepEqual(state.updateCalls[0].options, { spec: `github:acme/demo#${NEW}`, requestId: CLIENT_ID })
+})
+
+test('atomic success verifies pinned source and enabled state, not only the version', async () => {
+  for (const wrong of [
+    { source: `github:acme/demo#${OLD2}`, enabled: true },
+    { source: `github:acme/demo#${NEW}`, enabled: false },
+  ]) {
+    const bundle = makeBundle({ version: '1.0.0', source: `github:acme/demo#${OLD}`, enabled: true })
+    let installed = false
+    const { manager } = makeManager({
+      bundles: [bundle],
+      updateImpl: async () => {
+        installed = true
+        return { from: '1.0.0', to: '2.0.0', step: 'install', result: applied() }
+      },
+    })
+    const originalList = manager.listBundles
+    manager.listBundles = async (options) => {
+      const list = await originalList(options)
+      return installed
+        ? list.map((item) => item.name === 'demo' ? { ...item, version: '2.0.0', ...wrong } : item)
+        : list
+    }
+    const updater = makeUpdater({ manager, github: fakeGithub({ manifest: goodManifest({ version: '2.0.0' }) }) })
+    const check = await updater.check({ name: 'demo' })
+    const started = await updater.startUpdate({ name: 'demo', expected: expectedFromCheck(check), requestId: CLIENT_ID })
+    const job = await settleJob(updater, started.job.id)
+    assert.equal(job.state, 'failed', JSON.stringify(wrong))
+    assert.equal(job.error.code, 'rollback-failed')
+    assert.match(job.error.detail, /verification-failed/)
+    assert.match(job.error.detail, wrong.source !== `github:acme/demo#${NEW}` ? /does not match target/ : /enabled state/)
+    assert.equal(job.rollback.attempted, false)
+    assert.equal(job.rollback.succeeded, false)
+  }
 })
 
 test('atomic success without fresh target confirmation becomes failed verification with rollback status', async () => {
@@ -1275,76 +1427,25 @@ test('first migration removes, installs pinned target with original enabled stat
   assert.equal('approvedBuilds' in state.installCalls[0].options, false)
 })
 
-test('SSH install transport is used for migration and rollback while the stored source stays canonical', async (t) => {
+test('a non-canonical SSH spec is refused before any mutation', async (t) => {
   const { profileDir, bundle, github } = await migrationSetup(t)
-  const sshNew = `git+ssh://git@github.com/acme/demo.git#${NEW}`
-  const sshOld = `git+ssh://git@github.com/acme/demo.git#${OLD2}`
-  const canonicalNew = `github:acme/demo#${NEW}`
-  const { manager, state } = makeManager({
-    bundles: [bundle],
-    removeImpl: async () => {
-      state.bundles = []
-      return { changed: true, application: 'applied', stage: 'remove', target: 'demo' }
-    },
-    installImpl: async (spec, options) => {
-      if (spec === sshNew) {
-        assert.deepEqual(options, {
-          enabled: true,
-          expected: { name: 'demo', version: '2.0.0' },
-          requestId: CLIENT_ID,
-        })
-        // Target is blocked by build scripts; the package manager restored the post-removal (absent) state.
-        state.bundles = []
-        return {
-          changed: false, application: 'failed', stage: 'install', target: 'demo',
-          error: { code: 'operation-error', diagnostic: 'build scripts blocked' },
-          pendingBuilds: ['esbuild'],
-        }
-      }
-      if (spec === sshOld) {
-        assert.deepEqual(options, { enabled: true, expected: { name: 'demo', version: '1.0.0' } })
-        // DSH/pnpm records the canonical github: source even when installed via an SSH spec.
-        state.bundles = [{ ...bundle, source: `github:acme/demo#${OLD2}` }]
-        return applied()
-      }
-      throw new Error(`unexpected install spec ${spec}`)
-    },
-    updateImpl: async (name, version, options) => {
-      assert.equal(name, 'demo')
-      assert.equal(version, '2.0.0')
-      assert.equal(options.spec, sshNew)
-      assert.equal(options.requestId, CLIENT_ID)
-      assert.deepEqual(options.approvedBuilds, ['esbuild'])
-      state.bundles = [{ ...bundle, version: '2.0.0', source: canonicalNew }]
-      return { from: '1.0.0', to: '2.0.0', step: 'install', result: applied({ enabled: true, version: '2.0.0' }) }
-    },
-  })
+  const { manager, state } = makeManager({ bundles: [bundle] })
   const updater = makeUpdater({
     manager,
     github,
     profileDir,
-    transportFor: async ({ repo, commit }) => {
-      assert.deepEqual(repo, { owner: 'acme', repo: 'demo' })
-      return `git+ssh://git@github.com/acme/demo.git#${commit}`
-    },
+    transportFor: async ({ commit }) => `git+ssh://git@github.com/acme/demo.git#${commit}`,
   })
   const check = await updater.check({ name: 'demo' })
-  assert.equal(check.target.spec, canonicalNew)
-  const started = await updater.startUpdate({ name: 'demo', expected: expectedFromCheck(check), requestId: CLIENT_ID })
-  assert.equal(started.started, true)
-  assert.equal(started.job.targetSpec, sshNew)
-  const waiting = await settleJob(updater, started.job.id)
-  assert.equal(waiting.state, 'awaiting-builds')
-  assert.equal(waiting.rollback.succeeded, true)
-  assert.equal(waiting.installedVersion, '1.0.0')
-  assert.equal(state.installCalls[0].spec, sshNew)
-  assert.equal(state.installCalls[1].spec, sshOld)
-  const retried = updater.approveBuilds({ jobId: started.job.id, builds: ['esbuild'] })
-  assert.equal(retried.state, 'running')
-  const final = await settleJob(updater, started.job.id)
-  assert.equal(final.state, 'succeeded')
-  assert.equal(final.installedVersion, '2.0.0')
-  assert.equal(state.bundles[0].source, canonicalNew)
+  await assert.rejects(
+    () => updater.startUpdate({ name: 'demo', expected: expectedFromCheck(check), requestId: CLIENT_ID }),
+    (error) => error.code === 'github-unreachable' && /did not name this pinned repository/.test(error.message),
+  )
+  assert.equal(state.removeCalls.length, 0)
+  assert.equal(state.installCalls.length, 0)
+  assert.equal(state.updateCalls.length, 0)
+  assert.equal(updater._internal.jobs.size, 0)
+  assert.equal(updater._internal.startingUpdates.size, 0)
 })
 
 test('migration target failure restores pinned old commit; pending builds then approve through updateBundle', async (t) => {
@@ -1700,6 +1801,26 @@ test('self-status recovers terminal states from a fresh bundle when the job map 
     assert.deepEqual(result, expected, JSON.stringify(expected))
     assert.deepEqual(state.waitCalls, [CLIENT_ID])
   }
+})
+
+test('self-status keeps recovery in progress through transient manager/read failures', async () => {
+  const locked = makeManager({ bundles: [selfBundle()], listError: new Error('list is locked') })
+  assert.deepEqual(
+    await makeUpdater({ manager: locked.manager, github: fakeGithub() }).selfStatus(selfBody()),
+    { status: 'in-progress' },
+  )
+  assert.deepEqual(
+    await makeUpdater({ manager: undefined, github: fakeGithub() }).selfStatus(selfBody()),
+    { status: 'in-progress' },
+  )
+  const waitFailed = makeManager({
+    bundles: [selfBundle()],
+    waitImpl: async () => { throw new Error('wait is temporarily unavailable') },
+  })
+  assert.deepEqual(
+    await makeUpdater({ manager: waitFailed.manager, github: fakeGithub() }).selfStatus(selfBody()),
+    { status: 'in-progress', installedVersion: '1.0.0' },
+  )
 })
 
 test('self-status validates request and target commit', async () => {

@@ -12,7 +12,6 @@ import {
   MAX_BODY_BYTES,
   parseLsRemoteHead,
   ROUTE_PATH,
-  sshGitHubSpec,
 } from '../lib/host.js'
 import { apply, inject, name } from '../lib/index.js'
 
@@ -575,11 +574,9 @@ test('optional gh api transport is preferred for HEAD and manifest, with full pu
   assert.equal(apiFetched, 2) // HEAD API + raw manifest
 })
 
-test('transportFor uses canonical github: over working HTTPS and an equivalent pinned SSH spec otherwise', async () => {
+test('transportFor requires HTTPS, returns only canonical github:, and explains SSH URL rewriting', async () => {
   const canonical = canonicalGitHubSpec({ owner: 'acme', repo: 'demo' }, NEW)
-  const ssh = sshGitHubSpec({ owner: 'acme', repo: 'demo' }, NEW)
   assert.equal(canonical, `github:acme/demo#${NEW}`)
-  assert.equal(ssh, `git+ssh://git@github.com/acme/demo.git#${NEW}`)
 
   const httpsCalls = []
   const overHttps = createGithubClient({
@@ -602,7 +599,17 @@ test('transportFor uses canonical github: over working HTTPS and an equivalent p
       return { stdout: `${NEW}\tHEAD\n` }
     },
   })
-  assert.equal(await overSsh.transportFor({ repo: { owner: 'acme', repo: 'demo' }, commit: NEW.toUpperCase() }), ssh)
+  await assert.rejects(
+    () => overSsh.transportFor({ repo: { owner: 'acme', repo: 'demo' }, commit: NEW.toUpperCase() }),
+    (error) => {
+      assert.equal(error.code, 'github-unreachable')
+      assert.match(error.message, /HTTPS GitHub transport is unavailable/)
+      assert.match(error.message, /SSH is reachable directly/)
+      assert.match(error.message, /insteadOf https:\/\/github\.com\//)
+      assert.doesNotMatch(error.message, /git\+ssh:\/\/[^ ]+#/)
+      return true
+    },
+  )
   assert.equal(probes.length, 2)
   assert.equal(probes[0].options.timeoutMs, 4321)
   assert.deepEqual(probes[1].args, ['ls-remote', 'git@github.com:acme/demo.git', 'HEAD'])
@@ -617,10 +624,29 @@ test('transportFor uses canonical github: over working HTTPS and an equivalent p
   })
   await assert.rejects(() => neither.transportFor({ repo: { owner: 'acme', repo: 'demo' }, commit: NEW }), (error) => {
     assert.equal(error.code, 'github-unreachable')
+    assert.match(error.message, /HTTPS GitHub transport is unavailable/)
     assert.match(error.message, /HTTPS timed out/)
     assert.match(error.message, /SSH refused/)
     return true
   })
+})
+
+test('optional gh manifest path also enforces the manifest byte ceiling', async () => {
+  let fetched = 0
+  const client = createGithubClient({
+    enableGh: true,
+    manifestMaxBytes: 128,
+    runGh: async () => ({ stdout: JSON.stringify({ name: 'demo', version: '2.0.0', pad: 'x'.repeat(1024) }) }),
+    fetchImpl: async () => {
+      fetched += 1
+      return new Response('{}', { status: 200 })
+    },
+  })
+  await assert.rejects(
+    () => client.readManifest({ owner: 'acme', repo: 'demo', commit: NEW }),
+    (error) => error.code === 'manifest-too-large' && /128 bytes/.test(error.message),
+  )
+  assert.equal(fetched, 0, 'an oversized gh response must not be retried through fetch')
 })
 
 test('createGithubClient readManifest fetches raw package.json at the full commit and bounds size/time', async () => {

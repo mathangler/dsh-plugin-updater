@@ -23,7 +23,7 @@
 - **检查更新**：向 GitHub 查询默认分支当前 HEAD，读取该提交的 `package.json`，判断是否有更新的稳定版且与当前 DSH 兼容。
 - **更新**：检查发现可用更新后按钮可用，按钮文字会标出目标版本。点击后先弹出确认框，确认前不会改变任何内容。
 
-提示信息位于 **检查更新** 和 **更新** 之前，是带对应状态色调的紧凑块：文字、**详情**链接和小 **关闭提示**（`×`）按钮共用同一个边框、背景和色调。两个按钮则紧邻排在右侧各自的按钮组里，所以提示文字变化时不会推动任一按钮。每个非「尚未检查」的状态都会与文字在同一次渲染中显示 `×`，包括正在检查的进度。关闭只隐藏当前提示，绝不会取消操作或禁用按钮；后续新状态（例如检查完成后出现的结果）会带着自己的 `×` 重新出现。初始的「尚未检查」没有 `×`。
+提示信息位于 **检查更新** 和 **更新** 之前，是普通文本，不采用按钮或填充面板的样式。非中性状态在文字前带一个小的状态色圆点，正文保持清晰的辅助文字色。文字可换成两行而不被省略号截断，按钮组固定在右侧，所以提示变化不会推动任一按钮。每个非「尚未检查」的状态都会与文字在同一次渲染中显示独立的 **关闭提示** 图标按钮（`×`），包括正在检查的进度。检查或更新进行中时该图标可见但禁用，并说明操作结束后才可关闭，进度信息不会消失。状态结束后点击它只隐藏当前提示，绝不会取消操作或禁用按钮；下一次检查或更新会重新显示状态。初始的「尚未检查」没有 `×`。
 
 只检查默认分支 **HEAD**；跳过预发布版本，不查询 GitHub Releases、标签或更新日志。若 HEAD 与当前 DSH 不兼容，会显示原因但不提供更新。版本号必须符合 SemVer；在提供更新前会校验目标清单中的 bundle 与兼容性声明。
 
@@ -75,9 +75,9 @@ dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
 
 重启 DSH（例如重新运行 `dsh web`）。打开 **Plugins**，确认出现带图标的 **GitHub 插件更新**。
 
-如果所在网络无法访问 `github.com` 的 HTTPS、但已配置 SSH，可用 `git+ssh://git@github.com/mathangler/dsh-plugin-updater.git#${SHA}` 安装同一个固定提交；DSH 会把它记录为等价的规范 `github:` 来源。
+如果所在网络无法访问 `github.com` 的 HTTPS、但已配置 SSH，请先配置 Git URL 重写（例如 `git config --global url."git@github.com:".insteadOf https://github.com/`），再安装上面的规范固定地址。当前 DSH/pnpm 会把所有 GitHub 依赖规格（包括 `git+ssh`）按 HTTPS 解析，所以更新器只使用规范的 `github:` 来源；它的 HTTPS 探测也会遵循同一 Git 重写。
 
-在面板的 **Add plugin** 地址栏也可以直接粘贴完整 commit：`github:mathangler/dsh-plugin-updater#<40 位 commit SHA>`（或等价的 `git+ssh://` 地址）。标签名、分支名、短 SHA 和裸仓库地址都不算固定提交。面板安装完成后，如有提示请点击 **Enable now**。
+在面板的 **Add plugin** 地址栏也可以直接粘贴完整 commit：`github:mathangler/dsh-plugin-updater#<40 位 commit SHA>`。标签名、分支名、短 SHA、`git+ssh` 地址和裸仓库地址都不算固定提交。面板安装完成后，如有提示请点击 **Enable now**。
 
 开发时也可以链接本地目录：
 
@@ -90,7 +90,7 @@ dsh plugin --profile web add "$PWD"
 
 ## 隐私与网络
 
-当本机已安装并登录 `gh` 时，检查会使用这个已登录的 `gh` CLI（`gh api`）读取 `GET /repos/<owner>/<repo>/commits/HEAD` 与该提交的 `package.json`；更新器自身从不读取或保存你的令牌，由 `gh` 处理自己的登录。若 `gh` 不可用或未登录，则回退到未登录的公开 GitHub REST API、`raw.githubusercontent.com`、contents API 和 `git ls-remote`。更新前会探测 GitHub 的 HTTPS 与 SSH `git` 连接，并选用可用的固定提交写法；安装后 DSH/pnpm 仍记录规范的 `github:` 来源。只请求公开仓库数据；不增加遥测或新的凭据存储。真正的更新由 DSH 插件管理器执行，使用其已配置的包管理器、registry、Git 凭据和网络（HTTPS 不可用时会使用已有的 Git/SSH 配置）。构建脚本审批完全在本地通过 DSH 处理。
+当本机已安装并登录 `gh` 时，检查会使用这个已登录的 `gh` CLI（`gh api`）读取 `GET /repos/<owner>/<repo>/commits/HEAD` 与该提交的 `package.json`；更新器自身从不读取或保存你的令牌，由 `gh` 处理自己的登录。若 `gh` 不可用或未登录，则回退到未登录的公开 GitHub REST API、`raw.githubusercontent.com`、contents API 和 `git ls-remote`。更新或固定前会通过规范 GitHub HTTPS 地址检查 Git 访问（遵循用户的 Git URL 重写）；不可用时在修改任何内容前拒绝更新。SSH 探测只用于提供诊断提示，绝不会把 SSH 规格交给 pnpm。只请求公开仓库数据；不增加遥测或新的凭据存储。真正的更新由 DSH 插件管理器执行，使用其已配置的包管理器、registry、Git 凭据和网络。构建脚本审批完全在本地通过 DSH 处理。
 
 ## 限制
 
