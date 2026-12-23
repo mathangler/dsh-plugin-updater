@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Plugin updater for GitHub",
-    "description": "Adds a native GitHub updates tab to the Plugins page. Lists installed public GitHub source plugins, checks their default-branch HEAD for a newer stable version only on click, and updates pinned commits through DSH's native update confirmation, progress, rollback and approval of build scripts. Rolling github:owner/repo sources use a first-time pinned migration handled by the updater; a rolling updater itself offers a one-time “Pin current commit” action. Only public GitHub root bundles are supported; npm registry, private, local and official plugins keep their existing controls. The package does not constrain DSH versions; check compatibility with your DSH after upgrades."
+    "description": "Adds update controls to the detail page of plugins installed from public GitHub repositories. Opening a supported plugin's detail page automatically checks the default branch HEAD for a newer stable version, with a short result cache and a manual Check for updates button. Update provides the same confirmation, progress, rollback and approval of build scripts as DSH's registry plugin updates. Rolling github:owner/repo sources migrate to a pinned commit on first update; a rolling updater itself offers a one-time “Pin current commit” action. Only public GitHub root bundles are supported; npm registry, private, local and official plugins keep their existing controls. The package does not constrain DSH versions; check compatibility with your DSH after upgrades."
   }
 }
