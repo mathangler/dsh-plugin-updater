@@ -246,6 +246,8 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
 test('automatic check results are cached by installed bundle identity and expire', () => {
   const { test: t } = loadClient();
   assert.equal(t.AUTO_CHECK_TTL_MS, 300000);
+  assert.equal(t.HINT_INFO_MS, 5000);
+  assert.equal(t.HINT_WARN_MS, 8000);
   const info = {
     supported: true,
     bundle: {
@@ -308,6 +310,11 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /h\(Button, \{/);
   assert.match(source, /className: 'dshpu-nativeActions'/);
   assert.match(source, /className: 'dshpu-hint'/);
+  assert.match(source, /className: 'dshpu-hintClose'/);
+  assert.match(source, /setTimeout\(function \(\) \{\s+setDismissed\(identity\);/);
+  assert.match(source, /dismissed !== identity/);
+  assert.match(source, /'aria-label': tr\('dismissStatus'\)/);
+  assert.match(source, /checkEpoch: \(Number\(state\.checkEpoch\) \|\| 0\) \+ 1/);
   assert.match(source, /variant: 'outline',\s+size: 'md'/);
   assert.match(source, /disabled: checkDisabled/);
   assert.match(source, /UPDATER_STORE\.dispatch\(\{ type: 'DETAIL_MOUNT'/);
@@ -317,6 +324,18 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /dispatch\(\{ type: 'CHECK_START' \}\)/);
   assert.doesNotMatch(source, /plugins\.tab/);
   assert.equal(t.ENTRY_ID, 'dsh-plugin-updater');
+});
+
+test('each new check bumps the hint identity so a dismissed notice can reappear', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  assert.equal(state.checkEpoch, 0);
+  const first = t.reducer(state, { type: 'CHECK_START' });
+  assert.equal(first.checkEpoch, 1);
+  state = t.reducer(first, { type: 'CHECK_RESULT', result: { status: 'error', code: 'network', detail: 'boom' } });
+  assert.equal(state.checkEpoch, 1);
+  const second = t.reducer(state, { type: 'CHECK_START' });
+  assert.equal(second.checkEpoch, 2);
 });
 
 test('detail bridge mounts the active subject and keeps an update dialog alive across native refresh', () => {
