@@ -2,82 +2,73 @@
 
 [中文](README.zh.md)
 
-An updates control for **GitHub-installed plugins in DeepSeek Harness (DSH)**. In a supported plugin's detail header, **Check for updates** and **Update** appear in the action group before the native **Uninstall** control. Nothing is checked or installed until you ask for it.
+A native **GitHub updates** tab for **GitHub-installed plugins in DeepSeek Harness (DSH)**. It checks manually for newer stable commits, sends fixed-commit updates through DSH's own `update()` dialog, and keeps only the jobs DSH's native Git update cannot express: rolling-source migration and the updater's one-time self-pin.
 
-> Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
+> Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slots and `pluginManager` service, never edits profile files or another plugin's DOM.
+
+The package deliberately declares **no `engines.dsh` range**. It does not opt itself out after a DSH upgrade; check compatibility against your running DSH yourself and decide whether to keep, disable, or update it. It is developed and tested against DSH `0.4.0-alpha.1`; actual update execution depends on the native plugin-manager APIs in your DSH version.
 
 ## What it covers
 
 | Installed from | In this plugin |
 | --- | --- |
-| `github:owner/repo` — the repository's default branch, rolling | Supported |
-| `github:owner/repo#<40-character commit>` — pinned | Supported |
-| npm registry, official DSH bundles, local links/paths, tarballs, private repositories, other Git hosts, branch/tag refs, monorepo subpaths | Not shown; keep using their existing controls |
+| `github:owner/repo` — the repository's default branch, rolling | Supported; first update migrates to a pinned commit, the updater itself can first be pinned |
+| `github:owner/repo#<40-character commit>` — pinned | Supported; updates call the native Plugins page `update()` action |
+| npm registry, official DSH bundles, local links/paths, tarballs, private repositories, other Git hosts, branch/tag refs, monorepo subpaths | Not listed; keep using their existing controls |
 
-Only **public GitHub** repositories with the bundle at the repository root are supported. The plugin works for enabled and disabled installed bundles; an update preserves whether the bundle was enabled. It adds controls to bundle detail pages only, not to individual plugin rows or official-plugin pages. It does not expose an agent tool.
+Only **public GitHub** repositories with the bundle at the repository root are covered. Enabled and disabled installed profile bundles are both listed; native updates preserve the bundle's enabled state. The plugin adds a tab to the Plugins page and exposes no agent tool.
 
 ## Use
 
-Open **Plugins → Installed**, then open a supported GitHub-installed plugin. Its detail header gains:
+Open **Plugins → GitHub updates**. The tab lists installed supported GitHub bundles with their installed version, rolling/pinned badge and source. **Refresh list** reloads it; DSH's `plugin-manager/changed` events also refresh it automatically. The updater itself is listed as well when it has an action to offer.
 
-- **Check for updates** — asks GitHub for the default branch's current HEAD, reads `package.json` at that commit, and reports whether a newer stable, DSH-compatible version exists.
-- **Update** — available after a check finds one; the label names the target version. It opens a confirmation dialog before anything changes.
+Checks are per-card and happen only when you click **Check for updates**. A check asks GitHub for the default branch **HEAD** commit, reads `package.json` at that commit, and offers an update only when the version is a strictly newer stable SemVer version, the package name matches, and the candidate passes DSH compatibility checks against the running DSH (exact-version exemptions included). Prereleases, tags, GitHub Releases and commits without a version bump are not updates. There is no caching, background checking or silent update.
 
-The status message is plain text before **Check for updates** and **Update**; it is not styled like a button or a filled panel. A small tone-colored dot accompanies a non-neutral status while the text keeps the readable secondary color. The header measures the actual space left beside the native detail actions instead of relying on a viewport breakpoint: while that budget is at least 400px, the status stays inline. When it is smaller, the status moves above the button row without changing the row height, so our two buttons and the native **Uninstall**/enable controls stay on the same aligned line. In that compact layout the status is clamped to two lines (the full text remains in `title`, the accessible name and **Details**); below a 180px budget our two buttons become icon buttons with `title` and `aria-label`. The action group is anchored at the right, so status changes do not shift our buttons or the native controls. Every non-idle status also shows a separate **Dismiss status** icon button (`×`) in the same render as its text, including checking progress. While checking or updating, that icon is present but disabled and explains that it becomes available when the operation finishes; progress stays visible. On a settled status it hides only the notice, never cancels anything or disables the actions. A later check or update shows the status again. The initial **Not checked** state has no `×`.
+- **Pinned bundle:** after a newer version is found, **Update to vX.Y.Z** calls the native Plugins page `update({ packageName, version, spec })`. DSH itself owns the confirmation, progress, logs, rollback and build-script approval. This updater does not draw its own update dialog or poll a Host job for this path.
+- **Rolling bundle (not the updater itself):** after a newer version is found, **Update to vX.Y.Z** asks for confirmation in the updater's small panel and starts a Host migration job. After success the bundle is pinned to the target commit, so later updates use the native path. See below.
+- **Updater itself:** a pinned updater updates like any other pinned bundle through the native `update()` action. A rolling installation instead offers a one-time **Pin current commit** action; after successful pinning that action disappears permanently for that installation and future self-updates use the native path.
 
-The check is against the default branch **HEAD only**. It skips prereleases, does not inspect GitHub Releases, tags, or changelogs, and if HEAD is incompatible with the running DSH version it shows the reason without offering an update. Version numbers must follow SemVer; bundle and compatibility declarations in the target manifest are verified before an update is offered.
+### Rolling-source migration
 
-Checks happen only on click. There is no polling, background checking, or silent update.
+A rolling `github:owner/repo` source cannot be updated atomically in place because reinstalling the rolling source could fetch the same broken HEAD. The updater's migration flow:
 
-### Rolled vs. pinned sources
+1. Verifies the exact installed commit from the profile's `pnpm-lock.yaml` and snapshots the bundle's enabled state. If recovery cannot be verified, it refuses before changing anything.
+2. Removes the old package and installs the target commit fixed in the dependency.
+3. If installing or starting the target fails, reinstalls the **old commit** and restores the enabled state. If recovery itself fails, the panel says so explicitly.
+4. If DSH stops on unapproved build scripts, the panel lists the exact `pendingBuilds` entries and waits. You must explicitly approve those names before the job retries; approval is never automatic. DSH keeps build-script approvals in the profile even if a later step fails.
 
-A rolling `github:owner/repo` source is updated for the first time in a non-atomic way:
-
-1. The updater verifies the exact installed commit from the profile's `pnpm-lock.yaml` and snapshots the bundle's enabled state.
-2. It removes the old package and installs the target commit, fixed in the dependency.
-3. If the target fails to install or fails to start, it reinstalls the **old commit** and restores the enabled state.
-4. After a successful first update, the plugin stays pinned to the new commit. Later updates use DSH's `updateBundle` flow, which removes the old version, installs the new one, and restores the old pinned version on failure.
-
-If the old commit cannot be verified from the lockfile, the update is refused before anything is removed. A rolling source cannot safely roll back by reinstalling `github:owner/repo`, because that would fetch whatever HEAD is now — possibly the same broken version.
-
-### Install-script approval
-
-Build or install scripts are never approved automatically. If an update stops because DSH reports pending build scripts, the dialog lists the exact `pendingBuilds` entries DSH reported (for a Git package, typically the package reference and tarball URL) and asks for a second explicit **Allow these scripts and retry** action. DSH saves that approval in the profile's `allowBuilds`; by DSH's design the approval stays even if the update later fails. Review those entries before approving.
-
-### Updates while running
-
-The dialog shows the current stage and asks you not to close the page or restart the Host during an update. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
+Keep the page open while a migration runs. The updater polls its small Host job while it is active; progress is not cancellable after removal begins. A rolling migration is not atomic; interrupting the Host during the short remove/install/restore window can leave the bundle removed.
 
 ### Updating the updater itself
 
-Self-update uses DSH's atomic `updateBundle`, so the updater itself must be **pinned to a full commit** (or installed as an equivalent source DSH can reconstruct). Before starting, the page saves a pending record (request id, old and target version, target commit) in browser local storage. DSH replaces the plugin; the UI reloads and reads the pending record plus the actually installed version to report success or rollback. When self-update runs, the old UI may disappear; the new UI completes the report. If the updater is installed as a rolling `github:mathangler/dsh-plugin-updater` source, its detail page offers the one-time **Pin current commit** action described next instead of self-update buttons.
+A pinned updater self-update uses the same native `update()` path as any pinned bundle. DSH handles the replacement, confirmation, progress and recovery; when the plugin is reloaded, the native flow owns the result.
 
-### First installation from the panel
+A rolling updater is offered **Pin current commit** once. After confirmation:
 
-The panel's **Add plugin** field accepts `github:mathangler/dsh-plugin-updater` and can install the updater from the rolling default branch. The panel does not resolve a commit automatically. On that rolling install, the updater's own detail page offers **Pin current commit** once:
+1. The updater verifies the exact currently installed commit from the profile's `pnpm-lock.yaml`.
+2. DSH reinstalls the **same version**, fixed to that commit, preserving enabled state. A pending pin record is kept in browser `localStorage` before the request; after a reload the client resumes polling `self-status` until the outcome is known.
+3. On success the source is pinned and the button disappears. On failure DSH restores the previous rolling files and the action remains available for retry. A tag or branch source is not eligible; install the repository rolling or with a full commit.
 
-1. It reads the exact currently installed commit from the profile's `pnpm-lock.yaml`.
-2. After confirmation, DSH reinstalls the **same version** through `installBundle`, fixed to that commit. The operation briefly reloads the updater and the page recovers through its pending record.
-3. On success the source is pinned, the button disappears, and normal self-updates are available. You do not need to pin again after future self-updates.
+### Unknown or blocked checks
 
-The button only applies to the updater itself. Other rolling GitHub plugins already offer their first migration through **Check for updates → Update**. If the pin fails, DSH restores the previous rolling files and the button remains available for retry. A tag or branch source is not eligible: install the repository address rolling or use a full commit below, not a tag ref.
+`blocked` results show the reason instead of an update button, including prerelease targets, invalid manifests/versions, name mismatches and incompatible DSH requirements. Component and runtime compatibility checks mirror DSH's `engines.dsh`/peer rule; they describe whether the **candidate plugin** fits the running DSH. The updater's own package intentionally has no DSH version range.
 
 ## Install
 
-Requirements: DSH `0.3.0-rc.4` or a compatible 0.3 release on the `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). No npm publication is required.
+Requirements: Node.js 20+, `git` on `PATH`, a working DSH package manager (`pnpm`), and the DSH `web` profile. DSH `0.4.0-alpha.1` is the tested runtime. No npm publication is required.
 
-You can install from the panel using the rolling repository address and use the one-time pin described above, or install a full commit directly so the updater is self-updatable immediately:
+Install from the Plugins panel with the rolling repository address and use the one-time pin, or install a full commit directly so the updater is immediately updatable through the native path:
 
 ```sh
 SHA=$(gh api repos/mathangler/dsh-plugin-updater/commits/HEAD --jq .sha)
 dsh plugin --profile web add "github:mathangler/dsh-plugin-updater#${SHA}"
 ```
 
-Restart DSH (for example, run `dsh web` again). Then open **Plugins** and check that **Plugin updater for GitHub** appears with its icon.
+Restart DSH (for example, run `dsh web` again). Then open **Plugins** and check that the **GitHub updates** tab appears with its icon.
 
-If `github.com` HTTPS is not reachable from your network but SSH is configured, configure Git URL rewriting first (for example, `git config --global url."git@github.com:".insteadOf https://github.com/`) and install the canonical pinned address above. Current DSH/pnpm resolves every GitHub dependency spec through HTTPS, including `git+ssh` specs, so the updater deliberately uses only the canonical `github:` source; its HTTPS probe follows the same Git rewrite.
+If `github.com` HTTPS is unreachable from your network but SSH is configured, configure Git URL rewriting first (for example, `git config --global url."git@github.com:".insteadOf https://github.com/`) and install the canonical pinned address above. Current DSH/pnpm resolves every GitHub dependency spec through HTTPS, including `git+ssh` specs, so the updater uses only the canonical `github:` source; its HTTPS probe follows the same Git rewrite.
 
-In the panel's **Add plugin** field you can also paste a full commit directly: `github:mathangler/dsh-plugin-updater#<40-character commit SHA>`. A tag name, branch name, short SHA, a `git+ssh` address, and the bare repository address do not satisfy the pinned form. After a panel installation, choose **Enable now** if asked.
+In the panel's **Add plugin** field you can paste a full commit directly: `github:mathangler/dsh-plugin-updater#<40-character commit SHA>`. A tag name, branch name, short SHA, `git+ssh` address or bare repository address does not satisfy the pinned form. After a panel installation, choose **Enable now** if asked.
 
 For development, a local directory can be linked instead:
 
@@ -86,21 +77,23 @@ npm install
 dsh plugin --profile web add "$PWD"
 ```
 
-A linked directory is intentionally not an updatable source; in that setup the updater can update other GitHub plugins but its own detail page has no self-update controls.
+A linked directory is intentionally not an updatable source; the updater can still update other GitHub plugins, but its own card has no update or pin action.
 
-## Privacy and network
+## Network and privacy
 
-A check uses the already-authenticated `gh` CLI (`gh api`) for `GET /repos/<owner>/<repo>/commits/HEAD` and for `package.json` at that commit when `gh` is installed and logged in; the updater itself never reads or stores your token, and `gh` handles its own login. If `gh` is unavailable or not logged in, the updater falls back to the unauthenticated public GitHub REST API, `raw.githubusercontent.com`, the contents API, and `git ls-remote`. Before an update or pin, it checks Git access through the canonical GitHub HTTPS URL (including any Git URL rewrite) and refuses before changing anything when that access is unavailable; an SSH probe may add a diagnostic hint, but an SSH spec is never sent to pnpm. Only public repository data is requested; no telemetry or new credential store is added. Actual updates are performed by DSH's plugin manager using its configured package manager, registries, Git credentials, and network. Build-script approval is handled entirely locally through DSH.
+A check uses the already-authenticated `gh` CLI (`gh api`) when `gh` is installed and logged in; the updater never reads or stores your token. If `gh` is unavailable or not logged in, checks fall back to the unauthenticated public GitHub REST API, `raw.githubusercontent.com`, the contents API and `git ls-remote`. Only public repository data is requested; no telemetry or new credential store is added.
+
+For migration and pin jobs, the Host probes the canonical GitHub HTTPS URL (following Git URL rewrites) before changing anything and refuses when HTTPS is unreachable. An SSH probe may add diagnostic text, but an SSH spec is never sent to pnpm. Native fixed-commit updates are probed and executed by DSH itself. Build-script approval for native updates is handled by DSH; approval for migration jobs is handled by the updater's Host job panel.
 
 ## Limitations
 
-- Only installed profile bundles from public GitHub root specs are offered updates.
-- The unauthenticated GitHub API allows 60 requests per hour; an authenticated `gh` CLI allowance applies instead when available. When `gh`, HTTP endpoints, and Git are all unavailable or rate-limited, a check fails with a network diagnostic; with `gh` unavailable, raw or Git fallbacks can make a check slower.
-- DSH's own updater and the DSH application itself are out of scope.
-- An update can only be discovered when the default branch HEAD declares a higher stable SemVer version. Moving commits without a version bump are not called updates.
-- The first update of a rolling source is not atomic; see above. Interrupting the Host during that window can leave the plugin removed even after restart.
-- A pending build-script confirmation is kept in memory by the updater; restarting the Host drops it (DSH may still list pending scripts for a later manual retry).
-- A target update may require a DSH restart. The dialog reports that when DSH supplies `restart-required`.
+- Only installed profile bundles from public GitHub root specs are listed.
+- The unauthenticated GitHub API allows 60 requests per hour; an authenticated `gh` CLI allowance applies instead when available. When `gh`, HTTP endpoints and Git are all unavailable or rate-limited, a check fails with a network diagnostic.
+- The updater checks the default branch **HEAD only** and skips prereleases, tags, releases and moving commits without a higher stable SemVer version.
+- Rolling migration is not atomic; see above. Pending build-script approval for a migration job is kept in updater Host memory and is lost if the Host restarts; DSH may still list pending scripts for a later retry. Native fixed-commit updates use DSH's own approval persistence.
+- A target update may require a DSH restart. The native dialog or migration job reports it when DSH supplies `restart-required`.
+- Updating DSH itself or other built-in updaters is out of scope.
+- Because the package does not constrain DSH versions, an incompatible future DSH change will only surface when the updater runs. Disable or remove it from the profile if that happens.
 
 ## Development
 
@@ -110,7 +103,7 @@ npm test        # unit tests
 npm run check   # syntax checks
 ```
 
-The Host half lives in `lib/index.js`, `lib/core.js`, and `lib/host.js`; the browser half is the classic ModuleLoader script `lib/client.js`. The internal Host/Client contract is in [`docs/CONTRACT.md`](docs/CONTRACT.md). Tests run without changing the current DSH profile; any real update-flow verification must use an isolated DSH home/profile and disposable test repositories.
+The Host half lives in `lib/index.js`, `lib/core.js` and `lib/host.js`; the browser half is the classic ModuleLoader script `lib/client.js`. The internal Host/Client contract is in [`docs/CONTRACT.md`](docs/CONTRACT.md). Tests do not change the current DSH profile; any real update-flow verification must use an isolated DSH home/profile and disposable test repositories.
 
 ## License
 

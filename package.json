@@ -1,8 +1,8 @@
 {
   "name": "dsh-plugin-updater",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "private": true,
-  "description": "Check and update GitHub-installed DeepSeek Harness plugins from their detail page, with safe first-time migration, one-time self-pin, rollback, build-script approval, and self-update.",
+  "description": "Native GitHub updates tab for DeepSeek Harness: check installed GitHub plugins and update pinned commits through DSH's native update dialog, with rolling-source migration and one-time self-pin.",
   "icon": "./icon.svg",
   "type": "module",
   "main": "lib/index.js",
@@ -38,8 +38,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=20",
-    "dsh": "^0.3.0-rc.4"
+    "node": ">=20"
   },
   "dependencies": {
     "semver": "^7.8.5",

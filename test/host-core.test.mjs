@@ -446,6 +446,55 @@ test('inspect exposes a verified self-pin candidate without touching GitHub', as
   assert.equal(github.calls.length, 0)
 })
 
+test('listGithubBundles lists supported GitHub bundles and includes pinned source and pin candidates only', async (t) => {
+  const github = fakeGithub({ head: new Error('list must not touch GitHub') })
+  const rolling = makeBundle({ name: 'alpha-updater', version: '1.0.0', source: 'github:acme/alpha-updater' })
+  const pinned = makeBundle({ name: 'beta-updater', version: '2.0.0', source: `github:acme/beta-updater#${OLD}` })
+  const selfRolling = makeBundle({ name: SELF_NAME, version: '0.1.7', source: `github:acme/${SELF_NAME}` })
+  const profileDir = await tempProfile(t, lockfileText({
+    name: SELF_NAME, owner: 'acme', repo: SELF_NAME, version: '0.1.7', commit: OLD,
+  }))
+  const ignored = [
+    makeBundle({ name: 'registry-demo', source: 'demo@^1.0.0' }),
+    makeBundle({ name: 'official-demo', source: 'github:acme/official-demo', official: true }),
+    makeBundle({ name: 'readonly-demo', source: 'github:acme/readonly-demo', readOnlyReason: 'management-required' }),
+    makeBundle({ name: 'installation-demo', source: 'github:acme/installation-demo', availability: 'installation' }),
+    makeBundle({ name: 'missing-demo', source: 'github:acme/missing-demo', installed: false }),
+  ]
+  const { manager } = makeManager({ bundles: [rolling, pinned, selfRolling, ...ignored] })
+  const updater = makeUpdater({ manager, github, profileDir })
+  const items = await updater.listGithubBundles()
+  assert.deepEqual(items.map((item) => item.bundle?.name || item.pin?.repo?.repo), ['alpha-updater', 'beta-updater', SELF_NAME])
+  assert.equal(items[0].supported, true)
+  assert.equal(items[0].bundle.mode, 'rolling')
+  assert.equal(items[1].supported, true)
+  assert.equal(items[1].bundle.mode, 'pinned')
+  assert.equal(items[1].bundle.commit, OLD)
+  const self = items[2]
+  assert.equal(self.supported, false)
+  assert.equal(self.selfUnpinned, true)
+  assert.equal(self.bundle.name, SELF_NAME)
+  assert.equal(self.bundle.mode, 'rolling')
+  assert.equal(self.bundle.version, '0.1.7')
+  assert.equal(self.pin.commit, OLD)
+  assert.equal(github.calls.length, 0)
+
+  updater._internal.jobs.set('job-running', {
+    id: 'job-running', _seq: 1, name: 'alpha-updater', requestId: CLIENT_ID, mode: 'migrate',
+    fromVersion: '1.0.0', toVersion: '1.1.0', state: 'running', phase: 'removing',
+  })
+  const withJob = await updater.listGithubBundles()
+  assert.equal(withJob[0].job.id, 'job-running')
+  assert.equal(withJob[1].job, undefined)
+
+  const broken = makeManager({ bundles: [rolling] })
+  broken.state.listError = new Error('listing unavailable')
+  await assert.rejects(
+    () => makeUpdater({ manager: broken.manager, github }).listGithubBundles(),
+    (error) => error.code === 'manager-unavailable' && /listing unavailable/.test(error.message),
+  )
+})
+
 test('self-pin reinstalls the same version from its lockfile commit exactly once', async (t) => {
   const version = '0.1.2'
   const oldSource = `github:acme/${SELF_NAME}`
