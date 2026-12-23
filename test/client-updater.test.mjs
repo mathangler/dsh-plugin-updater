@@ -331,6 +331,10 @@ test('detail bridge mounts the active subject and keeps an update dialog alive a
   const rechecking = t.reducer(closed, { type: 'CHECK_START' });
   assert.equal(rechecking.job, null);
   assert.equal(rechecking.check.status, 'checking');
+  const selfSettled = { ...t.makeInitialState(), activeName: t.SELF_NAME, selfStatus: { status: 'succeeded', installedVersion: '1.0.0' } };
+  const selfRechecking = t.reducer(selfSettled, { type: 'CHECK_START' });
+  assert.equal(selfRechecking.selfStatus, null);
+  assert.equal(selfRechecking.selfRecord, null);
   const pinPending = { requestId: 'request-1', intent: 'pin', fromVersion: '1.0.0', toVersion: '1.0.0', targetCommit: 'a'.repeat(40), startedAt: 1 };
   const view = t.headerViewState({ ...state, activeName: '@acme/other', selfPending: pinPending, selfRecord: pinPending });
   assert.equal(view.selfPending, null);

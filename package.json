@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-updater",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Adds automatic GitHub update checks and update buttons to DeepSeek Harness plugin detail pages, with native-style pinned, rolling-migration and self-update flows for GitHub sources.",
   "icon": "./icon.svg",
