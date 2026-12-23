@@ -407,6 +407,23 @@ test('inspect handles self pinned, self rolling hint, unsupported sources and ab
   await assert.rejects(() => noManager.inspect({}), /name must be a non-empty string/)
 })
 
+test('check refuses npm and official bundles without contacting GitHub', async () => {
+  const github = fakeGithub({ head: new Error('must not be called') })
+  for (const [bundle, code] of [
+    [makeBundle({ source: 'dsh-context@0.99.1' }), 'unsupported-source'],
+    [makeBundle({ source: 'demo@^1.0.0' }), 'unsupported-source'],
+    [makeBundle({ official: true, source: 'github:acme/demo' }), 'official-unsupported'],
+    [makeBundle({ availability: 'installation', source: 'github:acme/demo' }), 'not-profile-bundle'],
+  ]) {
+    const { manager } = makeManager({ bundles: [bundle] })
+    const updater = makeUpdater({ manager, github })
+    const result = await updater.check({ name: 'demo' })
+    assert.equal(result.status, 'unsupported')
+    assert.equal(result.code, code)
+    assert.equal(github.calls.length, 0)
+  }
+});
+
 test('inspect exposes a verified self-pin candidate without touching GitHub', async (t) => {
   const bundle = makeBundle({
     name: SELF_NAME,

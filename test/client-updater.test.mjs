@@ -260,6 +260,10 @@ test('automatic check results are cached by installed bundle identity and expire
   assert.equal(t.checkCacheKey({ supported: false, selfUnpinned: true, bundle: info.bundle }), '');
   assert.equal(t.checkCacheKey({ supported: true }), '');
   assert.equal(t.checkCacheKey(null), '');
+  assert.equal(t.checkCacheKey({
+    supported: true,
+    bundle: { ...info.bundle, enabled: false },
+  }), '');
   const cache = t.createAutoCheckCache(1000);
   assert.equal(cache.read(key, 100), null);
   assert.equal(cache.write('', { status: 'up-to-date' }, 100), false);
@@ -277,6 +281,54 @@ test('automatic check results are cached by installed bundle identity and expire
   cache.write(key, { status: 'up-to-date' }, 100);
   cache.clear();
   assert.equal(cache.read(key, 100), null);
+});
+
+test('only enabled profile bundle details are eligible for updater controls', () => {
+  const { test: t } = loadClient();
+  const pkg = {
+    name: '@acme/demo', version: '1.0.0', installed: true, availability: 'profile',
+    official: false, enabled: true, rows: [],
+  };
+  assert.equal(t.isUpdaterDetailSubject({ kind: 'bundle', pkg }), true);
+  for (const variant of [
+    { ...pkg, enabled: false },
+    { ...pkg, official: true },
+    { ...pkg, availability: 'installation' },
+    { ...pkg, installed: false },
+    { ...pkg, name: '' },
+  ]) {
+    assert.equal(t.isUpdaterDetailSubject({ kind: 'bundle', pkg: variant }), false);
+  }
+  assert.equal(t.isUpdaterDetailSubject({ kind: 'row', pkg, row: { rowId: 'r', enabled: true } }), false);
+  assert.equal(t.isUpdaterDetailSubject({ kind: 'item', id: 'npm' }), false);
+  assert.equal(t.isUpdaterDetailSubject(null), false);
+
+  const info = { supported: true, bundle: { ...pkg, source: 'github:acme/demo' } };
+  assert.equal(t.isSupportedBundleInfo(info), true);
+  assert.equal(t.isSupportedBundleInfo({ ...info, supported: false }), false);
+  assert.equal(t.isSupportedBundleInfo({ ...info, bundle: { ...info.bundle, enabled: false } }), false);
+  assert.equal(t.isSupportedBundleInfo(null), false);
+});
+
+test('disabling the open GitHub bundle clears its check and confirmation dialog', () => {
+  const { test: t } = loadClient();
+  let state = t.makeInitialState();
+  const bundle = updateAvailable().bundle;
+  state = {
+    ...state,
+    activeName: '@acme/demo',
+    detailTarget: { isConnected: true },
+    inspect: { phase: 'ready', value: { supported: true, bundle } },
+    check: updateAvailable(),
+    dialog: { kind: 'confirm' },
+  };
+  const next = t.reducer(state, {
+    type: 'INSPECT_OK',
+    info: { supported: true, bundle: { ...bundle, enabled: false } },
+  });
+  assert.equal(next.check, null);
+  assert.equal(next.dialog, null);
+  assert.equal(next.inspect.phase, 'ready');
 });
 
 test('plugin manager change events clear automatic checks and notify mounted detail views', () => {
@@ -310,6 +362,12 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /h\(Button, \{/);
   assert.match(source, /className: 'dshpu-nativeActions'/);
   assert.match(source, /className: 'dshpu-hint'/);
+  assert.match(source, /className: 'dshpu-hintLayer'/);
+  assert.match(source, /ReactDOM\.createPortal\(h\('div', \{/);
+  assert.match(source, /const valid = isUpdaterDetailSubject\(subject\)/);
+  assert.match(source, /isSupportedBundleInfo\(info\)/);
+  assert.match(source, /\}, \[name, valid\]\);/);
+  assert.match(source, /state\.dialog === null && hintDestination !== null/);
   assert.match(source, /className: 'dshpu-hintClose'/);
   assert.match(source, /setTimeout\(function \(\) \{\s+setDismissed\(identity\);/);
   assert.match(source, /dismissed !== identity/);
