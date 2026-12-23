@@ -216,12 +216,12 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   assert.equal(localeCalls.length, 1);
   assert.equal(localeCalls[0].ns, 'dshPluginUpdater');
   assert.deepEqual(Object.keys(localeCalls[0].dicts).sort(), ['en', 'zh']);
-  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'plugins.detail.section', 'shell.overlay']);
+  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'shell.overlay']);
   assert.deepEqual(remoteEvents.map((entry) => entry.name), ['plugin-manager/changed']);
   t.AUTO_CHECK_CACHE.write('seed', { status: 'up-to-date' }, Date.now());
   remoteEvents[0].callback();
   assert.equal(t.AUTO_CHECK_CACHE.size(), 0);
-  assert.equal(registrations.length, 3);
+  assert.equal(registrations.length, 2);
   assert.deepEqual(plain(registrations[0].options), {
     name: 'plugins.detail.actions',
     id: 'dsh-plugin-updater',
@@ -230,18 +230,11 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   });
   assert.equal(typeof registrations[0].component, 'function');
   assert.deepEqual(plain(registrations[1].options), {
-    name: 'plugins.detail.section',
-    id: 'dsh-plugin-updater-section',
-    order: 0,
-    locale: 'dshPluginUpdater',
-  });
-  assert.equal(typeof registrations[1].component, 'function');
-  assert.deepEqual(plain(registrations[2].options), {
     name: 'shell.overlay',
     id: 'dsh-plugin-updater-overlay',
     locale: 'dshPluginUpdater',
   });
-  assert.equal(typeof registrations[2].component, 'function');
+  assert.equal(typeof registrations[1].component, 'function');
   assert.equal(context.appended, undefined);
   for (const dispose of effectDisposers) {
     if (typeof dispose === 'function') dispose();
@@ -306,13 +299,17 @@ test('plugin manager change events clear automatic checks and notify mounted det
 test('client source uses detail actions and auto-check wiring, not a native tab', () => {
   const { test: t } = loadClient();
   assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.actions'/);
-  assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.section'/);
   assert.match(source, /ctx\.slots\.inject\('shell\.overlay'/);
   assert.match(source, /ReactDOM\.createPortal\(content, headerTarget\)/);
-  assert.match(source, /ReactDOM\.createPortal\(sectionContent, sectionTarget\)/);
+  assert.doesNotMatch(source, /plugins\.detail\.section/);
+  assert.doesNotMatch(source, /sectionPortal|sectionContent/);
   assert.match(source, /require\('@deepseek-ai\/dsh-client-ui-primitives\/client'\)/);
   assert.match(source, /h\(Modal, \{/);
   assert.match(source, /h\(Button, \{/);
+  assert.match(source, /className: 'dshpu-nativeActions'/);
+  assert.match(source, /className: 'dshpu-hint'/);
+  assert.match(source, /variant: 'outline',\s+size: 'md'/);
+  assert.match(source, /disabled: checkDisabled/);
   assert.match(source, /UPDATER_STORE\.dispatch\(\{ type: 'DETAIL_MOUNT'/);
   assert.match(source, /ctx\.remote\.\$on\('plugin-manager\/changed', notifyManagerChanges\)/);
   assert.match(source, /AUTO_CHECK_CACHE\.read\(autoKey/);
@@ -342,14 +339,6 @@ test('detail bridge mounts the active subject and keeps an update dialog alive a
   assert.equal(unmounted.dialog.kind, 'job');
   assert.equal(unmounted.job.id, 'job-1');
   assert.equal(t.reducer(state, { type: 'DETAIL_UNMOUNT', target: { connected: false } }), state);
-  const sectionTarget = { connected: true };
-  const withSection = t.reducer(state, { type: 'DETAIL_SECTION_MOUNT', name: '@acme/demo', target: sectionTarget });
-  assert.equal(withSection.sectionName, '@acme/demo');
-  assert.equal(withSection.sectionTarget, sectionTarget);
-  assert.equal(t.reducer(withSection, { type: 'DETAIL_SECTION_UNMOUNT', target: { connected: false } }), withSection);
-  const sectionGone = t.reducer(withSection, { type: 'DETAIL_SECTION_UNMOUNT', target: sectionTarget });
-  assert.equal(sectionGone.sectionName, null);
-  assert.equal(sectionGone.sectionTarget, null);
   const completed = t.reducer(state, {
     type: 'JOB_POLL_OK',
     job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
