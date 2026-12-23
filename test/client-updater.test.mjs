@@ -51,6 +51,14 @@ function loadClient() {
   const mod = registration.factory((id) => {
     if (id === 'react') return React;
     if (id === 'react-dom') return ReactDOM;
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      return new Proxy({}, {
+        get(_target, key) {
+          if (key === 'Button' || key === 'Modal' || key === 'StateDot') return function Stub() { return null };
+          return function IconStub() { return null };
+        },
+      });
+    }
     throw new Error('unexpected client require: ' + id);
   });
   return {
@@ -129,7 +137,12 @@ test('classic loader registration and narrow public exports', () => {
 
 test('source stays within the classic client boundary and theme tokens', () => {
   const { test: t } = loadClient();
-  assert.equal(source.includes("require('@deepseek-ai/"), false);
+  const requires = [...new Set([...source.matchAll(/require\('([^']+)'\)/g)].map((match) => match[1]))].sort();
+  assert.deepEqual(requires, [
+    '@deepseek-ai/dsh-client-ui-primitives/client',
+    'react',
+    'react-dom',
+  ]);
   assert.equal(source.includes('dangerouslySetInnerHTML'), false);
   assert.equal(source.includes('__html'), false);
   assert.doesNotMatch(t.CSS, /#[0-9a-fA-F]{3,8}\b/);
@@ -137,7 +150,7 @@ test('source stays within the classic client boundary and theme tokens', () => {
   const vars = [...t.CSS.matchAll(/var\((--[a-z0-9-]+)\)/gi)].map((match) => match[1]);
   assert.ok(vars.length > 20);
   // --dshpu-* are our own aliases; every color they hold is a DSH theme token.
-  assert.ok(vars.every((name) => name.startsWith('--dsw-alias-') || name.startsWith('--dshpu-')), vars.join(', '));
+  assert.ok(vars.every((name) => name.startsWith('--dsw-') || name.startsWith('--dshpu-') || name.startsWith('--ds-font-family-')), vars.join(', '));
   assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-label-secondary\)/);
   assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-state-success-primary\)/);
   assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-layout="row"\]\{flex-direction:row/);
@@ -203,12 +216,12 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   assert.equal(localeCalls.length, 1);
   assert.equal(localeCalls[0].ns, 'dshPluginUpdater');
   assert.deepEqual(Object.keys(localeCalls[0].dicts).sort(), ['en', 'zh']);
-  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'shell.overlay']);
+  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'plugins.detail.section', 'shell.overlay']);
   assert.deepEqual(remoteEvents.map((entry) => entry.name), ['plugin-manager/changed']);
   t.AUTO_CHECK_CACHE.write('seed', { status: 'up-to-date' }, Date.now());
   remoteEvents[0].callback();
   assert.equal(t.AUTO_CHECK_CACHE.size(), 0);
-  assert.equal(registrations.length, 2);
+  assert.equal(registrations.length, 3);
   assert.deepEqual(plain(registrations[0].options), {
     name: 'plugins.detail.actions',
     id: 'dsh-plugin-updater',
@@ -217,11 +230,18 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   });
   assert.equal(typeof registrations[0].component, 'function');
   assert.deepEqual(plain(registrations[1].options), {
+    name: 'plugins.detail.section',
+    id: 'dsh-plugin-updater-section',
+    order: 0,
+    locale: 'dshPluginUpdater',
+  });
+  assert.equal(typeof registrations[1].component, 'function');
+  assert.deepEqual(plain(registrations[2].options), {
     name: 'shell.overlay',
     id: 'dsh-plugin-updater-overlay',
     locale: 'dshPluginUpdater',
   });
-  assert.equal(typeof registrations[1].component, 'function');
+  assert.equal(typeof registrations[2].component, 'function');
   assert.equal(context.appended, undefined);
   for (const dispose of effectDisposers) {
     if (typeof dispose === 'function') dispose();
@@ -286,15 +306,19 @@ test('plugin manager change events clear automatic checks and notify mounted det
 test('client source uses detail actions and auto-check wiring, not a native tab', () => {
   const { test: t } = loadClient();
   assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.actions'/);
+  assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.section'/);
   assert.match(source, /ctx\.slots\.inject\('shell\.overlay'/);
   assert.match(source, /ReactDOM\.createPortal\(content, headerTarget\)/);
+  assert.match(source, /ReactDOM\.createPortal\(sectionContent, sectionTarget\)/);
+  assert.match(source, /require\('@deepseek-ai\/dsh-client-ui-primitives\/client'\)/);
+  assert.match(source, /h\(Modal, \{/);
+  assert.match(source, /h\(Button, \{/);
   assert.match(source, /UPDATER_STORE\.dispatch\(\{ type: 'DETAIL_MOUNT'/);
   assert.match(source, /ctx\.remote\.\$on\('plugin-manager\/changed', notifyManagerChanges\)/);
   assert.match(source, /AUTO_CHECK_CACHE\.read\(autoKey/);
   assert.match(source, /AUTO_CHECK_CACHE\.write\(autoKey/);
   assert.match(source, /dispatch\(\{ type: 'CHECK_START' \}\)/);
   assert.doesNotMatch(source, /plugins\.tab/);
-  assert.doesNotMatch(source, /plugins\.detail\.section/);
   assert.equal(t.ENTRY_ID, 'dsh-plugin-updater');
 });
 
@@ -318,6 +342,14 @@ test('detail bridge mounts the active subject and keeps an update dialog alive a
   assert.equal(unmounted.dialog.kind, 'job');
   assert.equal(unmounted.job.id, 'job-1');
   assert.equal(t.reducer(state, { type: 'DETAIL_UNMOUNT', target: { connected: false } }), state);
+  const sectionTarget = { connected: true };
+  const withSection = t.reducer(state, { type: 'DETAIL_SECTION_MOUNT', name: '@acme/demo', target: sectionTarget });
+  assert.equal(withSection.sectionName, '@acme/demo');
+  assert.equal(withSection.sectionTarget, sectionTarget);
+  assert.equal(t.reducer(withSection, { type: 'DETAIL_SECTION_UNMOUNT', target: { connected: false } }), withSection);
+  const sectionGone = t.reducer(withSection, { type: 'DETAIL_SECTION_UNMOUNT', target: sectionTarget });
+  assert.equal(sectionGone.sectionName, null);
+  assert.equal(sectionGone.sectionTarget, null);
   const completed = t.reducer(state, {
     type: 'JOB_POLL_OK',
     job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
@@ -374,7 +406,7 @@ test('English and Chinese dictionaries have matching keys, placeholders and mapp
 
 test('translation falls back to English and interpolates named values', () => {
   const { test: t } = loadClient();
-  assert.equal(t.translate(undefined, 'updateTo', { version: '2.0.0' }), 'Update to v2.0.0');
+  assert.equal(t.translate(undefined, 'updateTo', { version: '2.0.0' }), 'Update to 2.0.0');
   assert.equal(t.translate((key) => key, 'check'), 'Check for updates');
   assert.equal(t.translate(() => '本地化 {version}', 'updateTo', { version: '3.1.0' }), '本地化 3.1.0');
   assert.equal(t.translate(() => '', 'cancel'), 'Cancel');

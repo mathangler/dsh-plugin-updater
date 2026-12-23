@@ -78,7 +78,7 @@ test('client is a classic ModuleLoader bundle, not a second app root', async () 
   assert.match(js, /ctx\.remote\.\$on\('plugin-manager\/changed', notifyManagerChanges\)/)
   assert.match(js, /ctx\.slots\.register\(/)
   assert.doesNotMatch(js, /document\.body\.appendChild\(\s*document\.createElement\('div'\)/)
-  assert.doesNotMatch(js, /from ['"]@deepseek-ai\/dsh-client-ui-primitives|require\(['"]@deepseek-ai\/dsh-client-ui-primitives/)
+  assert.match(js, /require\(['"]@deepseek-ai\/dsh-client-ui-primitives\/client['"]\)/)
 })
 
 test('runtime host imports no browser-only package and uses the public manager service', async () => {

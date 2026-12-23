@@ -2,7 +2,7 @@
 
 [中文](README.zh.md)
 
-Update controls for **GitHub-installed plugins in DeepSeek Harness (DSH)**. In a supported plugin's detail header, **Check for updates** and **Update** appear in the action group beside the native controls. Opening a supported plugin's detail page checks automatically; nothing is installed without your confirmation.
+Update controls for **GitHub-installed plugins in DeepSeek Harness (DSH)**. A supported plugin's detail page shows a native-style **Version information** card with **Check again**, and a primary **Update to X** button in the action row beside the native controls when an update is found. Opening a supported plugin's detail page checks automatically; nothing is installed without your confirmation.
 
 > Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
 
@@ -20,18 +20,18 @@ Only **public GitHub** repositories with the bundle at the repository root are s
 
 ## Use
 
-Open **Plugins → Installed**, then open a supported GitHub-installed plugin. Its detail header gains:
+Open **Plugins → Installed**, then open a supported GitHub-installed plugin. Its detail page gains a native-style **Version information** card and, when a check finds a newer version, a primary **Update to X** button in the detail action row. Both use DSH's own `Button`, `Modal`, `StateDot` and icon primitives and the same wording as native npm plugin updates:
 
-- **Check for updates** — asks GitHub for the default branch's current HEAD, reads `package.json` at that commit, and reports whether a newer stable, DSH-compatible version exists.
-- **Update** — available after a check finds one; the label names the target version. It opens a confirmation dialog before anything changes.
+- The **Version information** card shows the live check state (checking, update available, up to date, blocked or failed) and contains **Check again**.
+- The header **Update to X** button uses the native primary button style and opens a native `Modal` confirmation before anything changes. The label names the target version.
 
-Opening a supported GitHub plugin's detail page automatically runs the check once. A successful answer is kept in page memory for 5 minutes per installed name/version/mode/source, so reopening the same detail reuses it; plugin-manager changes, completing an update, opening a changed installed version or the cache expiring all lead to a fresh check. **Check for updates** always ignores the cache and checks again. The update dialog lives in the frame-wide overlay layer, so a native plugin-manager refresh during installation does not dismiss progress or its result. Opening details for another plugin never shows this package's job or self-update status.
+Opening a supported GitHub plugin's detail page automatically runs the check once. A successful answer is kept in page memory for 5 minutes per installed name/version/mode/source, so reopening the same detail reuses it; plugin-manager changes, completing an update, opening a changed installed version or the cache expiring all lead to a fresh check. **Check again** always ignores the cache and checks again. The update dialog lives in the frame-wide overlay layer, so a native plugin-manager refresh during installation does not dismiss progress or its result. Opening details for another plugin never shows this package's job or self-update status.
 
-The status message is plain text before **Check for updates** and **Update**; it is not styled like a button or a filled panel. A small tone-colored dot accompanies a non-neutral status while the text keeps the readable secondary color. The header measures the actual space left beside the native detail actions instead of relying on a viewport breakpoint: while that budget is at least 400px, the status stays inline. When it is smaller, the status moves above the button row without changing the row height, so our two buttons and the native **Uninstall**/enable controls stay on the same aligned line. In that compact layout the status is clamped to two lines (the full text remains in `title`, the accessible name and **Details**); below a 180px budget our two buttons become icon buttons with `title` and `aria-label`. The action group is anchored at the right, so status changes do not shift our buttons or the native controls. Every non-idle status also shows a separate **Dismiss status** icon button (`×`) in the same render as its text, including checking progress. While checking or updating, that icon is present but disabled and explains that it becomes available when the operation finishes; progress stays visible. On a settled status it hides only the notice, never cancels anything or disables the actions. A later check or update shows the status again. The initial **Not checked** state has no `×`.
+The update dialog mirrors native npm plugin updates: the version transition (`from → to`), install source, the same success/failure wording, and the same step list — Check, Stop and remove, Install from source, and Install again when recovering. Its footer uses native `Button` primitives (`Update`, `Updating`, `Done`). Build-script approval appears inline in a native-style approval card with a retry action. For rolling-source migration it adds one explanatory paragraph about the first migration and pinned commit; the rest of the modal follows the native layout.
 
 The check is against the default branch **HEAD only**. It skips prereleases, does not inspect GitHub Releases, tags, or changelogs, and if HEAD is incompatible with the running DSH version it shows the reason without offering an update. Version numbers must follow SemVer; bundle and compatibility declarations in the target manifest are verified before an update is offered.
 
-Checks run when a supported detail page opens (subject to the short cache above) and on manual click. There is no periodic background checking and no silent update.
+Checks run when a supported detail page opens (subject to the short cache above) and when you click **Check again**. There is no periodic background checking and no silent update.
 
 ### Rolled vs. pinned sources
 
@@ -50,7 +50,7 @@ Build or install scripts are never approved automatically. If an update stops be
 
 ### Updates while running
 
-The dialog shows the current stage and asks you not to close the page or restart the Host during an update. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
+The dialog shows the native-style step list and outcome, and asks you not to close the page or restart the Host during an update. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
 
 ### Updating the updater itself
 
@@ -64,7 +64,7 @@ The panel's **Add plugin** field accepts `github:mathangler/dsh-plugin-updater` 
 2. After confirmation, DSH reinstalls the **same version** through `installBundle`, fixed to that commit. The operation briefly reloads the updater and the page recovers through its pending record.
 3. On success the source is pinned, the button disappears, and normal self-updates are available. You do not need to pin again after future self-updates.
 
-The button only applies to the updater itself. Other rolling GitHub plugins already offer their first migration through **Check for updates → Update**. If the pin fails, DSH restores the previous rolling files and the button remains available for retry. A tag or branch source is not eligible: install the repository address rolling or use a full commit below, not a tag ref.
+The button only applies to the updater itself. Other rolling GitHub plugins already offer their first migration through **Check again → Update to X**. If the pin fails, DSH restores the previous rolling files and the button remains available for retry. A tag or branch source is not eligible: install the repository address rolling or use a full commit below, not a tag ref.
 
 ## Install
 
@@ -98,6 +98,7 @@ A check uses the already-authenticated `gh` CLI (`gh api`) for `GET /repos/<owne
 
 ## Limitations
 
+- DSH's public detail slots do not expose its native npm `VersionSection`, `UpdateDialog`, or Git `update()` handle. This plugin therefore renders a native-style **Version information** section through `plugins.detail.section` and a native `Modal` itself using DSH's public primitives and wording. The card appears below the detail content rather than inside the native right rail, the sidebar list-level update dot and header control ordering remain native-only, and the dialog implementation belongs to this plugin rather than DSH's built-in controller. Exact reuse of the built-in npm UI would require the native `plugins.tab` update handle.
 - Only installed profile bundles from public GitHub root specs are offered updates.
 - The unauthenticated GitHub API allows 60 requests per hour; an authenticated `gh` CLI allowance applies instead when available. When `gh`, HTTP endpoints, and Git are all unavailable or rate-limited, a check fails with a network diagnostic; with `gh` unavailable, raw or Git fallbacks can make a check slower.
 - DSH's own updater and the DSH application itself are out of scope.
