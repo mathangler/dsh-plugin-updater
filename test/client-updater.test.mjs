@@ -363,6 +363,9 @@ test('detail bridge mounts the active subject and keeps an update dialog alive a
   const rechecking = t.reducer(closed, { type: 'CHECK_START' });
   assert.equal(rechecking.job, null);
   assert.equal(rechecking.check.status, 'checking');
+  const resultReplacesSummary = t.reducer(closed, { type: 'CHECK_RESULT', result: updateAvailable() });
+  assert.equal(resultReplacesSummary.job, null);
+  assert.equal(resultReplacesSummary.check.status, 'update-available');
   const selfSettled = { ...t.makeInitialState(), activeName: t.SELF_NAME, selfStatus: { status: 'succeeded', installedVersion: '1.0.0' } };
   const selfRechecking = t.reducer(selfSettled, { type: 'CHECK_START' });
   assert.equal(selfRechecking.selfStatus, null);
@@ -760,7 +763,7 @@ test('dialog close policy blocks running jobs and in-flight confirmations', () =
   assert.equal(t.canCloseDialog({ ...base, dialog: { kind: 'self' } }), true);
 });
 
-test('inspect restores an active job, while a terminal job stays inline for details', () => {
+test('inspect restores an active job, while historical terminal jobs never obscure a fresh check', () => {
   const { test: t } = loadClient();
   let state = t.makeInitialState();
   state = t.reducer(state, {
@@ -771,20 +774,20 @@ test('inspect restores an active job, while a terminal job stays inline for deta
   assert.equal(state.dialog.kind, 'job');
   assert.equal(state.job.id, 'job-1');
 
-  state = t.makeInitialState();
-  state = t.reducer(state, {
+  const terminal = runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' });
+  const fresh = t.reducer(t.makeInitialState(), {
     type: 'INSPECT_OK',
-    info: {
-      supported: true, self: false,
-      job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
-    },
+    info: { supported: true, self: false, job: terminal },
   });
-  assert.equal(state.dialog, null);
-  assert.equal(state.job.state, 'succeeded');
-  assert.equal(t.headerDescriptor(state).key, 'statusJobSuccess');
+  assert.equal(fresh.dialog, null);
+  assert.equal(fresh.job, null);
+  assert.equal(t.headerDescriptor(fresh).key, 'idle');
 
-  // A background inspect refresh must never regress a terminal job back to
-  // running and reopen the blocking dialog.
+  // A terminal summary stays while the same detail already holds it, and a
+  // background inspect refresh must not regress it back to running.
+  state = t.reducer(t.makeInitialState(), { type: 'JOB_ACCEPTED', job: terminal });
+  state = t.reducer(state, { type: 'DIALOG_CLOSE' });
+  assert.equal(t.headerDescriptor(state).key, 'statusJobSuccess');
   state = t.reducer(state, {
     type: 'INSPECT_OK',
     info: { supported: true, self: false, job: runningJob() },
