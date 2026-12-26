@@ -6,7 +6,7 @@ Update controls for **GitHub-installed plugins in DeepSeek Harness (DSH)**. A su
 
 > Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
 
-The package deliberately declares **no `engines.dsh` range**. It will not exclude itself after a DSH upgrade; check compatibility against your running DSH and decide whether to keep, disable or update it. It is developed and tested against DSH `0.4.0-alpha.2`.
+The package deliberately declares **no `engines.dsh` range**. It will not exclude itself after a DSH upgrade; check compatibility against your running DSH and decide whether to keep, disable or update it. It is developed and tested against DSH `0.4.0-rc.1`.
 
 ## What it covers
 
@@ -69,7 +69,7 @@ The button only applies to the updater itself. Other rolling GitHub plugins alre
 
 ## Install
 
-Requirements: the DSH `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). DSH `0.4.0-alpha.2` is the tested runtime; the package intentionally has no DSH version constraint, so after upgrading DSH verify compatibility yourself. No npm publication is required.
+Requirements: the DSH `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). DSH `0.4.0-rc.1` is the tested runtime; the package intentionally has no DSH version constraint, so after upgrading DSH verify compatibility yourself. No npm publication is required.
 
 You can install from the panel using the rolling repository address and use the one-time pin described above, or install a full commit directly so the updater is self-updatable immediately:
 
