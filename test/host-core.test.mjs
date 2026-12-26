@@ -1151,6 +1151,45 @@ test('atomic success requires target verification; restart-required is preserved
   assert.deepEqual(state.updateCalls[0].options, { spec: `github:acme/demo#${NEW}`, requestId: CLIENT_ID })
 })
 
+test('failed atomic updates retain bounded native output with restore fallback', async () => {
+  const longOutput = 'x'.repeat(70000)
+  const cases = [
+    { output: 'target pnpm output', restore: applied({ enabled: true }), expected: 'target pnpm output' },
+    {
+      restore: {
+        changed: false, application: 'failed', stage: 'install', target: 'demo',
+        error: { code: 'operation-error', diagnostic: 'restore failed' },
+        packageResult: { kind: 'failed', output: 'restore pnpm output' },
+      },
+      expected: 'restore pnpm output',
+    },
+    { output: longOutput, restore: applied({ enabled: true }), expected: longOutput.slice(0, 64000) + '\n…' },
+  ]
+  for (const item of cases) {
+    const bundle = makeBundle({ version: '1.0.0', source: `github:acme/demo#${OLD}` })
+    const { manager } = makeManager({
+      bundles: [bundle],
+      updateImpl: async () => ({
+        from: '1.0.0', to: '2.0.0', step: 'install',
+        result: {
+          changed: false, application: 'failed', stage: 'install', target: 'demo',
+          error: { code: 'operation-error', diagnostic: 'target failed' },
+          ...(item.output === undefined ? {} : { packageResult: { kind: 'failed', output: item.output } }),
+        },
+        restore: item.restore,
+      }),
+    })
+    const updater = makeUpdater({
+      manager, github: fakeGithub({ manifest: goodManifest({ version: '2.0.0' }) }),
+    })
+    const check = await updater.check({ name: 'demo' })
+    const started = await updater.startUpdate({ name: 'demo', expected: expectedFromCheck(check), requestId: CLIENT_ID })
+    const job = await settleJob(updater, started.job.id)
+    assert.equal(job.state, 'failed')
+    assert.equal(job.output, item.expected)
+  }
+})
+
 test('atomic success verifies pinned source and enabled state, not only the version', async () => {
   for (const wrong of [
     { source: `github:acme/demo#${OLD2}`, enabled: true },
@@ -1219,6 +1258,7 @@ test('atomic pending builds requires explicit exact approval and reuses the same
             changed: false, application: 'failed', stage: 'install', target: 'demo',
             error: { code: 'operation-error', diagnostic: 'pnpm failed' },
             pendingBuilds: ['esbuild', '@scope/native', 'esbuild'],
+            packageResult: { kind: 'failed', output: 'blocked build scripts output' },
           },
           restore: applied({ enabled: true }),
         }
@@ -1247,6 +1287,7 @@ test('atomic pending builds requires explicit exact approval and reuses the same
   assert.equal(awaiting.rollback.attempted, true)
   assert.equal(awaiting.rollback.succeeded, true)
   assert.equal(awaiting.rollback.version, '1.0.0')
+  assert.equal(awaiting.output, 'blocked build scripts output')
   assert.equal(state.updateCalls.length, 1)
   assert.equal(Object.prototype.hasOwnProperty.call(state.updateCalls[0].options, 'approvedBuilds'), false)
 
@@ -1268,6 +1309,7 @@ test('atomic pending builds requires explicit exact approval and reuses the same
   targetInstalled = true
   const done = await settleJob(updater, started.job.id)
   assert.equal(done.state, 'succeeded')
+  assert.equal(done.output, undefined)
   assert.equal(done.installedVersion, '2.0.0')
   assert.equal(state.updateCalls.length, 2)
   assert.equal(state.updateCalls[1].options.requestId, CLIENT_ID)
@@ -1530,6 +1572,7 @@ test('migration target failure restores pinned old commit; pending builds then a
           changed: false, application: 'failed', stage: 'install', target: 'demo',
           error: { code: 'operation-error', diagnostic: 'build scripts blocked' },
           pendingBuilds: ['esbuild', '@scope/native'],
+          packageResult: { kind: 'failed', output: 'migration blocked build scripts output' },
         }
       }
       if (spec === `github:acme/demo#${OLD2}`) {
@@ -1568,6 +1611,7 @@ test('migration target failure restores pinned old commit; pending builds then a
   assert.equal(awaiting.rollback.attempted, true)
   assert.equal(awaiting.rollback.succeeded, true)
   assert.equal(awaiting.rollback.version, '1.0.0')
+  assert.equal(awaiting.output, 'migration blocked build scripts output')
   assert.equal(state.removeCalls.length, 1)
   assert.equal(state.installCalls.length, 2)
   assert.equal(state.installCalls[0].spec, `github:acme/demo#${NEW}`)
@@ -1588,6 +1632,7 @@ test('migration target failure restores pinned old commit; pending builds then a
   assert.equal(done.state, 'succeeded')
   assert.equal(done.mode, 'migrate')
   assert.equal(done.installedVersion, '2.0.0')
+  assert.equal(done.output, undefined)
   assert.equal(state.updateCalls.length, 1)
   assert.equal(state.updateCalls[0].options.requestId, CLIENT_ID)
 })

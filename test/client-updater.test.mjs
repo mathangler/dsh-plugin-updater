@@ -151,23 +151,11 @@ test('source stays within the classic client boundary and theme tokens', () => {
   assert.ok(vars.length > 20);
   // --dshpu-* are our own aliases; every color they hold is a DSH theme token.
   assert.ok(vars.every((name) => name.startsWith('--dsw-') || name.startsWith('--dshpu-') || name.startsWith('--ds-font-family-')), vars.join(', '));
-  assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-label-secondary\)/);
-  assert.match(t.CSS, /--dshpu-tone:var\(--dsw-alias-state-success-primary\)/);
-  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-layout="row"\]\{flex-direction:row/);
-  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-layout="stack"\]\{position:relative/);
-  assert.match(t.CSS, /\.dshpu-actionsRoot\[data-dshpu-dense="true"\] \.dshpu-btnText\{display:none\}/);
-});
-
-test('header layout stays on one row only while the measured budget is sufficient', () => {
-  const { test: t } = loadClient();
-  assert.deepEqual(plain(t.chooseHeaderLayout(437)), { layout: 'row', dense: false });
-  assert.deepEqual(plain(t.chooseHeaderLayout(400)), { layout: 'row', dense: false });
-  assert.deepEqual(plain(t.chooseHeaderLayout(399)), { layout: 'stack', dense: false });
-  assert.deepEqual(plain(t.chooseHeaderLayout(337)), { layout: 'stack', dense: false });
-  assert.deepEqual(plain(t.chooseHeaderLayout(180)), { layout: 'stack', dense: false });
-  assert.deepEqual(plain(t.chooseHeaderLayout(179)), { layout: 'stack', dense: true });
-  assert.deepEqual(plain(t.chooseHeaderLayout(0)), { layout: 'stack', dense: true });
-  assert.deepEqual(plain(t.chooseHeaderLayout(Number.NaN)), { layout: 'stack', dense: true });
+  assert.match(t.CSS, /\.dshpu-hintLayer\{position:fixed/);
+  assert.match(t.CSS, /\.dshpu-hintLayer:empty\{display:none\}/);
+  assert.match(t.CSS, /\.dshpu-nativeActions\{position:relative/);
+  assert.match(t.CSS, /\.dshpu-updateOutputPre\{/);
+  assert.doesNotMatch(t.CSS, /dshpu-actionsRoot|dshpu-btnText|dshpu-dialogHead/);
 });
 
 test('apply registers the stylesheet, bilingual locale and exactly one detail slot', () => {
@@ -368,6 +356,12 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /isSupportedBundleInfo\(info\)/);
   assert.match(source, /\}, \[name, valid\]\);/);
   assert.match(source, /state\.dialog === null && hintDestination !== null/);
+  assert.match(source, /const outputNode = function \(output\)/);
+  assert.match(source, /h\('details', \{ className: 'dshpu-updateOutput' \}/);
+  assert.match(source, /tr\('updateOutput'\)/);
+  assert.match(source, /outputNode\(job\.output\)/);
+  assert.match(source, /className: 'dshpu-updateOutputPre'/);
+  assert.doesNotMatch(source, /buildDialogView|actionButton|showsDismissStatus|DETAIL_SECTION_MOUNT|dshpu-btnPrimary|dshpu-versionOverview/);
   assert.match(source, /className: 'dshpu-hintClose'/);
   assert.match(source, /setTimeout\(function \(\) \{\s+setDismissed\(identity\);/);
   assert.match(source, /dismissed !== identity/);
@@ -470,6 +464,8 @@ test('English and Chinese dictionaries have matching keys, placeholders and mapp
   }
   const used = new Set([...source.matchAll(/\btr\('([A-Za-z0-9]+)'/g)].map((m) => m[1]));
   for (const key of used) assert.ok(Object.hasOwn(t.EN, key), 'missing locale key ' + key);
+  assert.equal(t.EN.updateOutput, 'View installation output');
+  assert.equal(t.ZH.updateOutput, '查看安装输出');
   assert.ok(used.size > 60);
 });
 
@@ -750,62 +746,6 @@ test('pin recovery reports its own success, preserved rollback and unknown outco
   });
   assert.equal(t.headerDescriptor(unknown).key, 'statusPinUnknown');
   assert.equal(t.headerDescriptor(unknown).tone, 'error');
-});
-
-test('every non-idle status shows its close button, disabled while work is in progress', () => {
-  const { test: t } = loadClient();
-  let state = t.makeInitialState();
-  assert.equal(t.showsDismissStatus(state), false);
-  assert.equal(t.canDismissStatus(state), false);
-  assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
-  state = t.reducer(state, { type: 'CHECK_START' });
-  assert.equal(t.showsDismissStatus(state), true);
-  assert.equal(t.canDismissStatus(state), false);
-  // Progress stays visible: the button is present but cannot hide the check.
-  assert.equal(t.reducer(state, { type: 'DISMISS_STATUS' }).statusDismissedKey, null);
-  state = t.reducer(state, { type: 'CHECK_RESULT', result: updateAvailable() });
-  assert.equal(t.headerDescriptor(state).key, 'statusUpdateAvailable');
-  assert.equal(t.canDismissStatus(state), true);
-  assert.equal(t.isStatusDismissed(state), false);
-
-  state = t.reducer(state, { type: 'DISMISS_STATUS' });
-  assert.equal(t.isStatusDismissed(state), true);
-  assert.equal(state.check.status, 'update-available');
-  assert.equal(state.dialog, null);
-  assert.equal(t.canDismissStatus(state), true);
-  // A different version has a different identity, so a fresh result is visible.
-  assert.notEqual(
-    t.statusIdentity(t.headerDescriptor(t.reducer(state, {
-      type: 'CHECK_RESULT',
-      result: updateAvailable({ target: { ...updateAvailable().target, version: '1.3.0' } }),
-    }))),
-    state.statusDismissedKey,
-  );
-
-  state = t.reducer(state, { type: 'DIALOG_OPEN_CONFIRM' });
-  assert.equal(t.isStatusDismissed(state), false);
-  state = t.reducer(state, { type: 'DIALOG_CLOSE' });
-  state = t.reducer(state, { type: 'DISMISS_STATUS' });
-  assert.equal(t.isStatusDismissed(state), true);
-  state = t.reducer(state, { type: 'CHECK_START' });
-  assert.equal(state.statusDismissedKey, null);
-  assert.equal(t.isStatusDismissed(state), false);
-
-  const running = { ...t.makeInitialState(), job: runningJob() };
-  assert.equal(t.showsDismissStatus(running), true);
-  assert.equal(t.canDismissStatus(running), false);
-  assert.equal(t.canDismissStatus({
-    ...t.makeInitialState(),
-    job: runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' }),
-  }), true);
-  const pinPending = t.selfPinPending({ commit: 'a'.repeat(40), version: '0.1.4' }, 'id', 1000);
-  const pinState = t.reducer(
-    t.reducer(t.makeInitialState(), { type: 'SELF_PENDING_SET', pending: pinPending }),
-    { type: 'SELF_STATUS', record: pinPending, value: { status: 'in-progress' } },
-  );
-  assert.equal(t.headerDescriptor(pinState).key, 'statusPinInProgress');
-  assert.equal(t.showsDismissStatus(pinState), true);
-  assert.equal(t.canDismissStatus(pinState), false);
 });
 
 test('dialog close policy blocks running jobs and in-flight confirmations', () => {

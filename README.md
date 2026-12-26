@@ -6,7 +6,7 @@ Update controls for **GitHub-installed plugins in DeepSeek Harness (DSH)**. A su
 
 > Unofficial third-party plugin. It is not affiliated with or endorsed by DeepSeek. It uses DSH's public slot and `pluginManager` service, and never edits profile files or another plugin's DOM itself.
 
-The package deliberately declares **no `engines.dsh` range**. It will not exclude itself after a DSH upgrade; check compatibility against your running DSH and decide whether to keep, disable or update it. It is developed and tested against DSH `0.4.0-alpha.1`.
+The package deliberately declares **no `engines.dsh` range**. It will not exclude itself after a DSH upgrade; check compatibility against your running DSH and decide whether to keep, disable or update it. It is developed and tested against DSH `0.4.0-alpha.2`.
 
 ## What it covers
 
@@ -28,7 +28,7 @@ Open **Plugins → Installed**, then open a supported GitHub-installed plugin. I
 
 Opening a supported GitHub plugin's detail page automatically runs the check once. A successful answer is kept in page memory for 5 minutes per installed name/version/mode/source, so reopening the same detail reuses it; plugin-manager changes, completing an update, opening a changed installed version or the cache expiring all lead to a fresh check. **Check for updates** always ignores the cache and checks again. The update dialog lives in the frame-wide overlay layer, so a native plugin-manager refresh during installation does not dismiss progress or its result. Opening details for another plugin never shows this package's job or self-update status.
 
-The update dialog mirrors native npm plugin updates: the version transition (`from → to`), install source, the same success/failure wording, and the same step list — Check, Stop and remove, Install from source, and Install again when recovering. Its footer uses native `Button` primitives (`Update`, `Updating`, `Done`). Build-script approval appears inline in a native-style approval card with a retry action. For rolling-source migration it adds one explanatory paragraph about the first migration and pinned commit; the rest of the modal follows the native layout.
+The update dialog mirrors native npm plugin updates: the version transition (`from → to`), install source, the same success/failure wording, and the same step list — Check, Stop and remove, Install from source, and Install again when recovering. Its footer uses native `Button` primitives (`Update`, `Updating`, `Done`). Build-script approval appears inline in a native-style approval card with a retry action. On failure, when DSH reports package-manager output, a collapsed **View installation output** disclosure shows it (capped at about 64,000 characters). For rolling-source migration it adds one explanatory paragraph about the first migration and pinned commit; the rest of the modal follows the native layout.
 
 The check is against the default branch **HEAD only**. It skips prereleases, does not inspect GitHub Releases, tags, or changelogs, and if HEAD is incompatible with the running DSH version it shows the reason without offering an update. Version numbers must follow SemVer; bundle and compatibility declarations in the target manifest are verified before an update is offered.
 
@@ -69,7 +69,7 @@ The button only applies to the updater itself. Other rolling GitHub plugins alre
 
 ## Install
 
-Requirements: the DSH `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). DSH `0.4.0-alpha.1` is the tested runtime; the package intentionally has no DSH version constraint, so after upgrading DSH verify compatibility yourself. No npm publication is required.
+Requirements: the DSH `web` profile, Node.js 20+, `git` on `PATH`, and a working DSH package manager (`pnpm`). DSH `0.4.0-alpha.2` is the tested runtime; the package intentionally has no DSH version constraint, so after upgrading DSH verify compatibility yourself. No npm publication is required.
 
 You can install from the panel using the rolling repository address and use the one-time pin described above, or install a full commit directly so the updater is self-updatable immediately:
 
