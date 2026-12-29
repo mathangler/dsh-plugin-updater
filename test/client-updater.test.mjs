@@ -1071,7 +1071,59 @@ test('failed rollback is surfaced as the critical state and missing jobs stop po
   assert.equal(state.jobMissing, true);
   assert.equal(t.canCloseDialog(state), true);
   assert.equal(t.headerDescriptor(state).key, 'statusJobUnknown');
-  assert.equal(t.canCloseDialog(t.reducer(state, { type: 'DIALOG_CLOSE' })), true);
+  const closed = t.reducer(state, { type: 'DIALOG_CLOSE' });
+  assert.equal(closed.dialog, null);
+  assert.equal(closed.job, null);
+  assert.equal(closed.jobMissing, false);
+  assert.equal(closed.check, null);
+  assert.equal(closed.checkKey, '');
+});
+
+test('a lost update job cannot mask a fresh check, a reopened detail or a recovered job', () => {
+  const { test: t } = loadClient();
+  const target = { isConnected: true };
+  const key = '@acme/demo|1.0.0|pinned|github:acme/demo#1111111111111111111111111111111111111111';
+  const lost = {
+    ...t.makeInitialState(),
+    activeName: '@acme/demo', detailTarget: target,
+    job: runningJob(), jobMissing: true,
+    check: updateAvailable(), checkKey: key,
+  };
+  assert.equal(t.headerDescriptor(lost).key, 'statusJobUnknown');
+
+  for (const action of [
+    { type: 'CHECK_START', name: '@acme/demo', key },
+    { type: 'CHECK_RESULT', name: '@acme/demo', key, result: { status: 'up-to-date', checkedAt: 1 } },
+  ]) {
+    const next = t.reducer(lost, action);
+    assert.equal(next.job, null);
+    assert.equal(next.jobMissing, false);
+    assert.equal(next.checkKey, key);
+    assert.notEqual(t.headerDescriptor(next).key, 'statusJobUnknown');
+  }
+
+  const withoutCheck = { ...lost, check: null, checkKey: '' };
+  const reopened = t.reducer(withoutCheck, { type: 'DETAIL_MOUNT', name: '@acme/demo', target });
+  assert.equal(reopened.job, null);
+  assert.equal(reopened.jobMissing, false);
+  const active = { ...withoutCheck, jobMissing: false };
+  const kept = t.reducer(active, { type: 'DETAIL_MOUNT', name: '@acme/demo', target });
+  assert.equal(kept.job.id, 'job-1');
+
+  const terminal = runningJob({ state: 'succeeded', phase: 'done', installedVersion: '1.2.0' });
+  const inspected = t.reducer(lost, { type: 'INSPECT_OK', info: { supported: true, self: false, job: terminal } });
+  assert.equal(inspected.jobMissing, false);
+  assert.equal(inspected.job.state, 'succeeded');
+  const gone = t.reducer(lost, { type: 'INSPECT_OK', info: { supported: true, self: false, job: null } });
+  assert.equal(gone.job, null);
+  assert.equal(gone.jobMissing, false);
+
+  const unknown = { ...lost, job: runningJob({ state: 'cancelled' }), jobMissing: false };
+  const replaced = t.reducer(unknown, {
+    type: 'CHECK_RESULT', name: '@acme/demo', key, result: { status: 'up-to-date', checkedAt: 1 },
+  });
+  assert.equal(replaced.job, null);
+  assert.equal(replaced.check.status, 'up-to-date');
 });
 
 test('approval error is cleared by a successful approval and job error is preserved', () => {
