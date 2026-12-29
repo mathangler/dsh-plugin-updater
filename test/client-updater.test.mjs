@@ -271,6 +271,118 @@ test('automatic check results are cached by installed bundle identity and expire
   assert.equal(cache.read(key, 100), null);
 });
 
+test('a background check keeps running after its detail closes and caches its answer', async () => {
+  const { test: t } = loadClient();
+  const cache = t.createAutoCheckCache(300000);
+  const dispatched = [];
+  const calls = [];
+  let settle;
+  const pending = new Promise((resolve) => { settle = resolve; });
+  const runner = t.createCheckRunner({
+    dispatch: (action) => { dispatched.push(action); },
+    cache,
+    post: (name, signal) => { calls.push({ name, signal }); return pending; },
+    now: () => 100,
+  });
+  const key = '@acme/demo|1.0.0|pinned|github:acme/demo#1111111111111111111111111111111111111111';
+  assert.equal(runner.start({ name: '@acme/demo', key }), true);
+  assert.equal(runner.start({ name: '@acme/demo', key }), false);
+  assert.equal(runner.isRunning(key), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, '@acme/demo');
+  assert.equal(calls[0].signal.aborted, false);
+  settle({ ok: true, value: updateAvailable() });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(runner.isRunning(key), false);
+  assert.equal(cache.read(key, 100).status, 'update-available');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, 'CHECK_RESULT');
+  assert.equal(dispatched[0].key, key);
+  assert.equal(dispatched[0].name, '@acme/demo');
+  assert.equal(dispatched[0].result.status, 'update-available');
+});
+
+test('background check failures are cached and invalidation aborts without publishing', async () => {
+  const { test: t } = loadClient();
+  const cache = t.createAutoCheckCache(300000);
+  const dispatched = [];
+  let settle;
+  const pending = new Promise((resolve) => { settle = resolve; });
+  const runner = t.createCheckRunner({
+    dispatch: (action) => { dispatched.push(action); },
+    cache,
+    post: () => pending,
+    now: () => 100,
+  });
+  assert.equal(runner.start({ name: '@acme/demo', key: 'error-key' }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  settle({ ok: false, aborted: false, error: { code: 'github-unreachable', message: 'timeout' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain(cache.read('error-key', 100)), {
+    status: 'error', code: 'github-unreachable', detail: 'timeout',
+  });
+  assert.equal(dispatched[0].result.status, 'error');
+
+  let settleAborted;
+  const abortedPending = new Promise((resolve) => { settleAborted = resolve; });
+  let signal;
+  const abortedRunner = t.createCheckRunner({
+    dispatch: (action) => { dispatched.push(action); },
+    cache,
+    post: (_name, requestSignal) => { signal = requestSignal; return abortedPending; },
+    now: () => 200,
+  });
+  assert.equal(abortedRunner.start({ name: '@acme/demo', key: 'stale-key' }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(signal);
+  abortedRunner.invalidateAll();
+  assert.equal(signal.aborted, true);
+  assert.equal(abortedRunner.isRunning('stale-key'), false);
+  settleAborted({ ok: true, value: updateAvailable() });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cache.read('stale-key', 200), null);
+  assert.equal(dispatched.length, 1);
+});
+
+test('check results are accepted only by the matching active detail and identity', () => {
+  const { test: t } = loadClient();
+  const targetA = { isConnected: true };
+  const targetB = { isConnected: true };
+  const keyA = '@acme/demo|1.0.0|pinned|github:acme/demo#1111111111111111111111111111111111111111';
+  const keyB = '@acme/other|2.0.0|pinned|github:acme/other#2222222222222222222222222222222222222222';
+  let state = t.reducer(t.makeInitialState(), { type: 'DETAIL_MOUNT', name: '@acme/demo', target: targetA });
+  state = t.reducer(state, { type: 'CHECK_START', name: '@acme/demo', key: keyA });
+  assert.equal(state.check.status, 'checking');
+  assert.equal(state.checkKey, keyA);
+  assert.equal(t.reducer(state, { type: 'CHECK_START', name: '@acme/other', key: keyB }), state);
+
+  state = t.reducer(state, { type: 'DETAIL_MOUNT', name: '@acme/other', target: targetB });
+  const before = state;
+  state = t.reducer(state, { type: 'CHECK_RESULT', name: '@acme/demo', key: keyA, result: updateAvailable() });
+  assert.equal(state, before);
+  assert.equal(state.check, null);
+  assert.equal(state.checkKey, '');
+
+  state = t.reducer(state, { type: 'CHECK_RESULT', name: '@acme/other', key: keyB, result: { status: 'up-to-date', checkedAt: 5 } });
+  assert.equal(state.check.status, 'up-to-date');
+  assert.equal(state.checkKey, keyB);
+  assert.equal(state.check.checkedAt, 5);
+
+  state = t.reducer(state, { type: 'DETAIL_MOUNT', name: '@acme/demo', target: targetA });
+  assert.equal(state.check, null);
+  assert.equal(state.checkKey, '');
+  state = t.reducer(state, { type: 'CHECK_RESULT', name: '@acme/demo', key: keyA, result: updateAvailable() });
+  assert.equal(state.check.status, 'update-available');
+  assert.equal(state.checkKey, keyA);
+  assert.equal(state.activeName, '@acme/demo');
+
+  const cleared = t.reducer(state, { type: 'CHECK_CLEAR' });
+  assert.equal(cleared.check, null);
+  assert.equal(cleared.checkKey, '');
+  assert.equal(t.reducer(cleared, { type: 'CHECK_CLEAR' }), cleared);
+});
+
 test('only enabled profile bundle details are eligible for updater controls', () => {
   const { test: t } = loadClient();
   const pkg = {
@@ -372,8 +484,15 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /UPDATER_STORE\.dispatch\(\{ type: 'DETAIL_MOUNT'/);
   assert.match(source, /ctx\.remote\.\$on\('plugin-manager\/changed', notifyManagerChanges\)/);
   assert.match(source, /AUTO_CHECK_CACHE\.read\(autoKey/);
-  assert.match(source, /AUTO_CHECK_CACHE\.write\(autoKey/);
-  assert.match(source, /dispatch\(\{ type: 'CHECK_START' \}\)/);
+  assert.match(source, /const cached = AUTO_CHECK_CACHE\.read\(autoKey/);
+  assert.match(source, /cache\.write\(key, value, now\(\)\)/);
+  assert.match(source, /dispatch\(\{ type: 'CHECK_START', key: autoKey, name: name \}\)/);
+  assert.match(source, /dispatch\(\{ type: 'CHECK_START', key: key, name: name \}\)/);
+  assert.match(source, /checkRunner\.isRunning\(autoKey\)/);
+  assert.match(source, /case 'CHECK_CLEAR'/);
+  assert.match(source, /const actionKey = typeof action\.key === 'string'/);
+  assert.match(source, /\.dshpu-updateOutputPre\{margin:16px 0 0;.*font-size:11\.5px;line-height:16px/);
+  assert.match(source, /rotate\(180deg\)/);
   assert.doesNotMatch(source, /plugins\.tab/);
   assert.equal(t.ENTRY_ID, 'dsh-plugin-updater');
 });
