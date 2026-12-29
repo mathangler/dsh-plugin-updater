@@ -735,6 +735,44 @@ test('createGithubClient readManifest fetches raw package.json at the full commi
 /* Cordis entry                                                                */
 /* -------------------------------------------------------------------------- */
 
+test('Host module replacements share the live update job registry and ordering', async () => {
+  const sharedState = {
+    jobs: new Map(), pinJobs: new Map(), startingUpdates: new Map(),
+    startingPins: new Map(), sequence: 0,
+  }
+  const github = {
+    async resolveHead() { return { branch: 'HEAD', commit: OLD } },
+    async readManifest() { return {} },
+  }
+  const first = createUpdater({ github, sharedState })
+  const second = createUpdater({ github, sharedState })
+  assert.equal(first._internal.jobs, sharedState.jobs)
+  assert.equal(second._internal.jobs, sharedState.jobs)
+  assert.equal(first._internal.pinJobs, sharedState.pinJobs)
+  assert.equal(second._internal.pinJobs, sharedState.pinJobs)
+  assert.equal(first._internal.startingUpdates, sharedState.startingUpdates)
+  assert.equal(second._internal.startingPins, sharedState.startingPins)
+
+  sharedState.sequence = 41
+  assert.equal(first._internal.nextSequence(), 42)
+  assert.equal(second._internal.nextSequence(), 43)
+  assert.equal(sharedState.sequence, 43)
+
+  const job = {
+    id: 'job-shared', name: 'dsh-token-stats', requestId: 'request-shared',
+    mode: 'migrate', fromVersion: '0.12.1', toVersion: '0.12.2',
+    targetCommit: NEW, targetSpec: `github:acme/dsh-token-stats#${NEW}`,
+    enabled: true, state: 'running', phase: 'installing', startedAt: 100, _seq: 42,
+  }
+  sharedState.jobs.set(job.id, job)
+  assert.equal(first.getJob({ jobId: job.id }).job.id, job.id)
+  assert.equal(second.getJob({ jobId: job.id }).job.phase, 'installing')
+
+  const isolated = createUpdater({ github })
+  assert.notEqual(isolated._internal.jobs, sharedState.jobs)
+  assert.equal(isolated.getJob({ jobId: job.id }).job, null)
+})
+
 test('index.js apply registers the owner route and manager event listener', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-updater-index-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

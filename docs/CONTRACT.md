@@ -194,7 +194,7 @@ reinstallation, the Client treats HTTP/transport/404 failures or a non-envelope 
 endpoint as `in-progress` and keeps polling (bounded), not as a terminal error.
 
 This endpoint uses `pluginManager.waitForInstall(requestId)` (active target installation) plus
-fresh `listBundles` and in-memory jobs/pin jobs. It must not classify the old version as rolled back while
+fresh `listBundles` and the process-shared jobs/pin jobs. It must not classify the old version as rolled back while
 an active job in this Host is still running. A start request reserves its `requestId` as in-progress
 before its first network await and releases the reservation only after a job exists or the request is
 refused, so a reload during the probe cannot clear the pending record early. If the manager or list read
@@ -232,7 +232,11 @@ waiting minutes on `waitForInstall` (bounded race); repeated calls are expected.
 }
 ```
 
-`state` is authoritative. `phase` is for progress copy. `output` is optional failed-run package-manager output for the dialog disclosure; see the update dialog contract below. Keep recent jobs in memory for at least 30 minutes; an active job is returned by `inspect.job` for its package. The UI polls `job` every ~500ms.
+`state` is authoritative. `phase` is for progress copy. `output` is optional failed-run package-manager output for the dialog disclosure; see the update dialog contract below. Keep recent jobs in the process-shared in-memory registry for at least 30 minutes; an active job is returned by `inspect.job` for its package. The UI polls `job` every ~500ms.
+
+### Host reload lifetime
+
+Updating any profile plugin can make DSH recompose the profile and replace this Host module while the old instance's async update continues. The `jobs`, `pinJobs`, `startingUpdates`, `startingPins` maps and the monotonic job sequence therefore belong to a process-scoped registry shared by replacement instances (stored under a private `globalThis` Symbol), not to one module evaluation. A replacement Host must answer `job`, `inspect.job`, approval and pin-status queries for a live job created by the previous instance; sequence ordering must stay monotonic across instances so `latestJobFor` cannot prefer an old terminal job. A new DSH process still starts with no jobs; self-update recovery continues to rely on `self-status` and the manager's install waiter, while the Client's missing-job path remains the last-resort reconciliation for a genuinely gone task.
 
 ## Update workflows
 

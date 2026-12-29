@@ -51,7 +51,7 @@ Build or install scripts are never approved automatically. If an update stops be
 
 ### Updates while running
 
-The dialog shows the native-style step list and outcome, and asks you not to close the page or restart the Host during an update. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
+The dialog shows the native-style step list and outcome, and asks you not to close the page or restart the Host during an update. When another profile plugin is updated, DSH's profile recomposition can replace the updater Host; in-flight update jobs live in a process-scoped registry shared by replacement Host modules in the same DSH process, so the unload-then-install step is not misreported as a lost task and progress continues. There is no cancel button: DSH cannot cancel an update after removal has begun. If an update fails, DSH or the first-update recovery path restores the old version; if recovery itself fails, the dialog says so explicitly and the plugin may need to be reinstalled manually. Keep the page open until a result appears.
 
 ### Updating the updater itself
 
