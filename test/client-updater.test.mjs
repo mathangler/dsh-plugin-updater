@@ -123,6 +123,25 @@ function runningJob(overrides = {}) {
   };
 }
 
+function supportedInfo(overrides = {}) {
+  return {
+    supported: true,
+    self: false,
+    bundle: { ...updateAvailable().bundle },
+    ...overrides,
+  };
+}
+
+function viewState(t, check, options = {}) {
+  return {
+    ...t.makeInitialState(),
+    activeName: options.activeName || '@acme/demo',
+    inspect: options.inspect || { phase: 'ready', value: options.info || supportedInfo() },
+    check,
+    ...(options.patch || {}),
+  };
+}
+
 test('classic loader registration and narrow public exports', () => {
   const { registration, mod, test: t } = loadClient();
   assert.equal(registration.id, 'dsh-plugin-updater');
@@ -151,14 +170,25 @@ test('source stays within the classic client boundary and theme tokens', () => {
   assert.ok(vars.length > 20);
   // --dshpu-* are our own aliases; every color they hold is a DSH theme token.
   assert.ok(vars.every((name) => name.startsWith('--dsw-') || name.startsWith('--dshpu-') || name.startsWith('--ds-font-family-')), vars.join(', '));
-  assert.match(t.CSS, /\.dshpu-hintLayer\{position:fixed/);
-  assert.match(t.CSS, /\.dshpu-hintLayer:empty\{display:none\}/);
-  assert.match(t.CSS, /\.dshpu-nativeActions\{position:relative/);
+  assert.match(t.CSS, /\.dshpu-section\{display:flex/);
+  assert.match(t.CSS, /\.dshpu-sectionSummary\{/);
+  assert.match(t.CSS, /\.dshpu-sectionFacts\{/);
+  assert.match(t.CSS, /\.dshpu-firstScreenWarning\{/);
+  assert.match(t.CSS, /\.dshpu-firstScreenWarning\[data-tone="error"\]/);
+  assert.match(t.CSS, /:has\(> \[data-dshpu-portal-host\]\)\{display:contents!important\}/);
+  assert.match(t.CSS, /\.dshpu-nativeActions\{display:contents\}/);
+  assert.doesNotMatch(t.CSS, /dshpu-(?:hint|badge)/);
+  assert.doesNotMatch(source, /NativeHint|dshpu-hint|dismissStatus|HINT_INFO_MS|HINT_WARN_MS/);
+  assert.match(source, /h\(Toast, \{/);
+  assert.equal((source.match(/h\(Toast, \{/g) || []).length, 1);
+  assert.match(source, /text: tr\('statusUpToDate'\)/);
+  assert.doesNotMatch(source, /h\(Tooltip, \{|h\(Tag, \{|PluginUpdaterBadge|plugins\.detail\.badge/);
+  assert.doesNotMatch(source, /badgeCheckFailed|badgeBlocked|badgeInspectFailed|badgePinNeeded/);
   assert.match(t.CSS, /\.dshpu-updateOutputPre\{/);
   assert.doesNotMatch(t.CSS, /dshpu-actionsRoot|dshpu-btnText|dshpu-dialogHead/);
 });
 
-test('apply registers the stylesheet, bilingual locale and exactly one detail slot', () => {
+test('apply registers the stylesheet, locale and all detail contributions', () => {
   const { mod, test: t, context, getStyleTag, getAppended } = loadClient();
   const effectDisposers = [];
   const effects = [];
@@ -204,12 +234,12 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   assert.equal(localeCalls.length, 1);
   assert.equal(localeCalls[0].ns, 'dshPluginUpdater');
   assert.deepEqual(Object.keys(localeCalls[0].dicts).sort(), ['en', 'zh']);
-  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'shell.overlay']);
+  assert.deepEqual(Array.from(injected), ['plugins.detail.actions', 'plugins.detail.section', 'shell.overlay']);
   assert.deepEqual(remoteEvents.map((entry) => entry.name), ['plugin-manager/changed']);
   t.AUTO_CHECK_CACHE.write('seed', { status: 'up-to-date' }, Date.now());
   remoteEvents[0].callback();
   assert.equal(t.AUTO_CHECK_CACHE.size(), 0);
-  assert.equal(registrations.length, 2);
+  assert.equal(registrations.length, 3);
   assert.deepEqual(plain(registrations[0].options), {
     name: 'plugins.detail.actions',
     id: 'dsh-plugin-updater',
@@ -218,11 +248,18 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
   });
   assert.equal(typeof registrations[0].component, 'function');
   assert.deepEqual(plain(registrations[1].options), {
+    name: 'plugins.detail.section',
+    id: 'dsh-plugin-updater-section',
+    order: 0,
+    locale: 'dshPluginUpdater',
+  });
+  assert.equal(typeof registrations[1].component, 'function');
+  assert.deepEqual(plain(registrations[2].options), {
     name: 'shell.overlay',
     id: 'dsh-plugin-updater-overlay',
     locale: 'dshPluginUpdater',
   });
-  assert.equal(typeof registrations[1].component, 'function');
+  assert.equal(typeof registrations[2].component, 'function');
   assert.equal(context.appended, undefined);
   for (const dispose of effectDisposers) {
     if (typeof dispose === 'function') dispose();
@@ -234,8 +271,6 @@ test('apply registers the stylesheet, bilingual locale and exactly one detail sl
 test('automatic check results are cached by installed bundle identity and expire', () => {
   const { test: t } = loadClient();
   assert.equal(t.AUTO_CHECK_TTL_MS, 300000);
-  assert.equal(t.HINT_INFO_MS, 5000);
-  assert.equal(t.HINT_WARN_MS, 8000);
   const info = {
     supported: true,
     bundle: {
@@ -450,34 +485,47 @@ test('plugin manager change events clear automatic checks and notify mounted det
   assert.equal(t.AUTO_CHECK_CACHE.size(), 0);
 });
 
-test('client source uses detail actions and auto-check wiring, not a native tab', () => {
+test('client source uses public detail contributions and auto-check wiring, not a native tab', () => {
   const { test: t } = loadClient();
   assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.actions'/);
+  assert.match(source, /ctx\.slots\.inject\('plugins\.detail\.section'/);
   assert.match(source, /ctx\.slots\.inject\('shell\.overlay'/);
+  assert.doesNotMatch(source, /ctx\.slots\.inject\('plugins\.detail\.badge'/);
   assert.match(source, /ReactDOM\.createPortal\(content, headerTarget\)/);
-  assert.doesNotMatch(source, /plugins\.detail\.section/);
   assert.doesNotMatch(source, /sectionPortal|sectionContent/);
   assert.match(source, /require\('@deepseek-ai\/dsh-client-ui-primitives\/client'\)/);
   assert.match(source, /h\(Modal, \{/);
   assert.match(source, /h\(Button, \{/);
+  assert.match(source, /h\(Toast, \{/);
+  assert.match(source, /h\(Toast, \{\s+key: toastNotice\.key,\s+text: tr\('statusUpToDate'\),\s+tone: 'success',/);
   assert.match(source, /className: 'dshpu-nativeActions'/);
-  assert.match(source, /className: 'dshpu-hint'/);
-  assert.match(source, /className: 'dshpu-hintLayer'/);
-  assert.match(source, /ReactDOM\.createPortal\(h\('div', \{/);
+  assert.match(source, /className: 'dshpu-firstScreenWarning'/);
+  assert.match(source, /'data-dshpu-warning': ''/);
+  assert.match(source, /role: statusModel\.warningTone === 'error' \? 'alert' : 'status'/);
+  assert.match(source, /className: 'dshpu-section'/);
+  assert.match(source, /className: 'dshpu-sectionPanel'/);
+  assert.match(source, /className: 'dshpu-sectionToggle'/);
+  assert.doesNotMatch(source, /NativeHint|dshpu-hint|dismissStatus|HINT_INFO_MS|HINT_WARN_MS/);
+  assert.match(source, /function PluginUpdaterSection\(props\)/);
+  assert.doesNotMatch(source, /function PluginUpdaterBadge\(props\)/);
+  assert.match(source, /function sectionViewModel\(state, tr\)/);
+  assert.match(source, /function updaterSurface\(state\)/);
+  assert.match(source, /function manualToastKey\(state\)/);
+  assert.match(source, /warningText: warningLine\(tr\('statusCheckError'\), tr\(errorMessageKey\(code\)\)\)/);
   assert.match(source, /const valid = isUpdaterDetailSubject\(subject\)/);
-  assert.match(source, /isSupportedBundleInfo\(info\)/);
   assert.match(source, /\}, \[name, valid\]\);/);
-  assert.match(source, /state\.dialog === null && hintDestination !== null/);
+  assert.match(source, /const toastNode = toastNotice !== null && toastKey !== '' && toastNotice\.key === toastKey\s+&& toastNotice\.name === state\.activeName && state\.dialog === null/);
+  assert.match(source, /const warning = statusModel\.warningText !== ''/);
+  assert.match(source, /checkButton, secondary, warning\)/);
+  assert.equal((source.match(/data-dshpu-warning/g) || []).length, 1);
+  assert.match(source, /if \(model\.retryKind === 'inspect'\) retryInspect\(\)/);
   assert.match(source, /const outputNode = function \(output\)/);
   assert.match(source, /h\('details', \{ className: 'dshpu-updateOutput' \}/);
   assert.match(source, /tr\('updateOutput'\)/);
   assert.match(source, /outputNode\(job\.output\)/);
+  assert.equal((source.match(/outputNode\(job\.output\)/g) || []).length, 2);
   assert.match(source, /className: 'dshpu-updateOutputPre'/);
   assert.doesNotMatch(source, /buildDialogView|actionButton|showsDismissStatus|DETAIL_SECTION_MOUNT|dshpu-btnPrimary|dshpu-versionOverview/);
-  assert.match(source, /className: 'dshpu-hintClose'/);
-  assert.match(source, /setTimeout\(function \(\) \{\s+setDismissed\(identity\);/);
-  assert.match(source, /dismissed !== identity/);
-  assert.match(source, /'aria-label': tr\('dismissStatus'\)/);
   assert.match(source, /checkEpoch: \(Number\(state\.checkEpoch\) \|\| 0\) \+ 1/);
   assert.match(source, /variant: 'outline',\s+size: 'md'/);
   assert.match(source, /disabled: checkDisabled/);
@@ -487,7 +535,8 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.match(source, /const cached = AUTO_CHECK_CACHE\.read\(autoKey/);
   assert.match(source, /cache\.write\(key, value, now\(\)\)/);
   assert.match(source, /dispatch\(\{ type: 'CHECK_START', key: autoKey, name: name \}\)/);
-  assert.match(source, /dispatch\(\{ type: 'CHECK_START', key: key, name: name \}\)/);
+  assert.match(source, /dispatch\(\{ type: 'CHECK_START', key: key, name: name, manual: true \}\)/);
+  assert.match(source, /result: cached, manual: false/);
   assert.match(source, /checkRunner\.isRunning\(autoKey\)/);
   assert.match(source, /case 'CHECK_CLEAR'/);
   assert.match(source, /const actionKey = typeof action\.key === 'string'/);
@@ -497,16 +546,328 @@ test('client source uses detail actions and auto-check wiring, not a native tab'
   assert.equal(t.ENTRY_ID, 'dsh-plugin-updater');
 });
 
-test('each new check bumps the hint identity so a dismissed notice can reappear', () => {
+test('manual check results alone select the native Toast identity and new checks bump the epoch', () => {
   const { test: t } = loadClient();
-  let state = t.makeInitialState();
-  assert.equal(state.checkEpoch, 0);
-  const first = t.reducer(state, { type: 'CHECK_START' });
-  assert.equal(first.checkEpoch, 1);
-  state = t.reducer(first, { type: 'CHECK_RESULT', result: { status: 'error', code: 'network', detail: 'boom' } });
-  assert.equal(state.checkEpoch, 1);
-  const second = t.reducer(state, { type: 'CHECK_START' });
+  const base = { ...t.makeInitialState(), activeName: '@acme/demo' };
+  assert.equal(base.checkEpoch, 0);
+  assert.equal(base.checkManual, false);
+  assert.equal(t.manualToastKey(base), '');
+  const manual = t.reducer(base, { type: 'CHECK_START', key: 'k', name: '@acme/demo', manual: true });
+  assert.equal(manual.checkEpoch, 1);
+  assert.equal(manual.checkManual, true);
+  assert.equal(t.manualToastKey(manual), '');
+  const error = t.reducer(manual, { type: 'CHECK_RESULT', result: { status: 'error', code: 'network', detail: 'boom' } });
+  assert.equal(error.checkEpoch, 1);
+  assert.equal(t.manualToastKey(error), '');
+  assert.equal(t.manualToastKey(t.reducer(manual, { type: 'CHECK_RESULT', result: updateAvailable() })), '');
+  assert.equal(t.manualToastKey(t.reducer(manual, { type: 'CHECK_RESULT', result: { status: 'blocked', code: 'incompatible' } })), '');
+  const upToDate = t.reducer(manual, { type: 'CHECK_RESULT', result: { status: 'up-to-date', checkedAt: 1 } });
+  assert.equal(t.manualToastKey(upToDate), '@acme/demo|1');
+  const auto = t.reducer(base, { type: 'CHECK_START', key: 'k', name: '@acme/demo' });
+  assert.equal(auto.checkManual, false);
+  const autoUpToDate = t.reducer(auto, { type: 'CHECK_RESULT', result: { status: 'up-to-date', checkedAt: 1 } });
+  assert.equal(t.manualToastKey(autoUpToDate), '');
+  const cachedAuto = t.reducer(manual, {
+    type: 'CHECK_RESULT', result: { status: 'up-to-date', checkedAt: 1 }, manual: false,
+  });
+  assert.equal(cachedAuto.checkManual, false);
+  assert.equal(t.manualToastKey(cachedAuto), '');
+  const second = t.reducer(upToDate, { type: 'CHECK_START', key: 'k', name: '@acme/demo', manual: true });
   assert.equal(second.checkEpoch, 2);
+  const secondResult = t.reducer(second, { type: 'CHECK_RESULT', result: { status: 'up-to-date', checkedAt: 2 } });
+  assert.equal(t.manualToastKey(secondResult), '@acme/demo|2');
+  assert.equal(t.manualToastKey({ ...secondResult, activeName: '@acme/other' }), '');
+  assert.equal(t.manualToastKey({ ...secondResult, checkManualName: '@acme/other' }), '');
+});
+
+test('manual Toast identity is kept only while the live manual result still matches', () => {
+  const { test: t } = loadClient();
+  const state = {
+    ...t.makeInitialState(), activeName: '@acme/demo',
+    check: { status: 'up-to-date', checkedAt: 1 }, checkManual: true, checkManualName: '@acme/demo', checkEpoch: 1,
+  };
+  const notice = t.nextToastNotice(null, state);
+  assert.deepEqual(plain(notice), { key: '@acme/demo|1', name: '@acme/demo' });
+  assert.equal(t.nextToastNotice(notice, state), notice);
+  assert.equal(t.nextToastNotice(notice, { ...state, check: { status: 'checking' } }), null);
+  assert.equal(t.nextToastNotice(notice, { ...state, check: updateAvailable() }), null);
+  assert.equal(t.nextToastNotice(notice, { ...state, activeName: '@acme/other' }), null);
+  assert.deepEqual(plain(t.nextToastNotice(notice, { ...state, checkEpoch: 2 })), { key: '@acme/demo|2', name: '@acme/demo' });
+});
+
+test('updaterSurface exposes only eligible bundles and recoverable inspection states', () => {
+  const { test: t } = loadClient();
+  let surface = t.updaterSurface(t.makeInitialState());
+  assert.equal(surface.showControls, false);
+  assert.equal(surface.inspectProblem, false);
+  assert.equal(surface.supported, false);
+
+  let state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: supportedInfo() });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.supported, true);
+  assert.equal(surface.showControls, true);
+  assert.equal(surface.inspectProblem, false);
+
+  const disabled = supportedInfo({ bundle: { ...updateAvailable().bundle, enabled: false } });
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: disabled });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.supported, false);
+  assert.equal(surface.showControls, false);
+
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_FAIL', error: { code: 'network', message: 'offline' } });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.inspectFailed, true);
+  assert.equal(surface.inspectProblem, true);
+  assert.equal(surface.showControls, true);
+
+  const retrying = t.reducer(state, { type: 'INSPECT_RETRY' });
+  surface = t.updaterSurface(retrying);
+  assert.equal(retrying.inspect.phase, 'loading');
+  assert.equal(retrying.inspect.retrying, true);
+  assert.equal(retrying.inspect.error.code, 'network');
+  assert.equal(retrying.inspectNonce, 1);
+  assert.equal(surface.inspectRetrying, true);
+  assert.equal(surface.inspectProblem, true);
+  assert.equal(surface.showControls, true);
+
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: { supported: false, code: 'manager-unavailable' } });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.managerUnavailable, true);
+  assert.equal(surface.inspectProblem, true);
+  assert.equal(surface.showControls, true);
+
+  const retryingUnavailable = t.reducer(state, { type: 'INSPECT_RETRY' });
+  surface = t.updaterSurface(retryingUnavailable);
+  assert.equal(retryingUnavailable.inspect.value.code, 'manager-unavailable');
+  assert.equal(surface.managerUnavailable, true);
+  assert.equal(surface.inspectRetrying, true);
+  assert.equal(surface.showControls, true);
+
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: { supported: false, code: 'unknown' } });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.inspectProblem, true);
+  assert.equal(surface.managerUnavailable, false);
+  assert.equal(surface.showControls, true);
+
+  state = t.reducer(t.makeInitialState(), { type: 'INSPECT_OK', info: { supported: false, code: 'npm' } });
+  surface = t.updaterSurface(state);
+  assert.equal(surface.inspectProblem, false);
+  assert.equal(surface.showControls, false);
+
+  const pin = { commit: 'a'.repeat(40), version: '0.6.2', repo: { owner: 'mathangler', repo: 'dsh-plugin-updater' } };
+  state = { ...t.makeInitialState(), inspect: { phase: 'ready', value: { supported: false, self: true, selfUnpinned: true, pin } } };
+  surface = t.updaterSurface(state);
+  assert.equal(surface.selfUnpinned, true);
+  assert.equal(surface.showControls, true);
+  assert.equal(surface.pin, pin);
+  state = { ...state, inspect: { phase: 'ready', value: { supported: false, self: true, selfUnpinned: true, pin: { ...pin, commit: 'abc' } } } };
+  surface = t.updaterSurface(state);
+  assert.equal(surface.pin, null);
+});
+
+test('retryInspect retries failed and unavailable inspections without starting a second request', () => {
+  const { test: t } = loadClient();
+  t.UPDATER_STORE.dispatch({ type: 'DETAIL_MOUNT', name: '@acme/demo', target: { isConnected: true } });
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_FAIL', error: { code: 'network', message: 'offline' } });
+  const before = t.UPDATER_STORE.getState();
+  assert.equal(t.retryInspect(), true);
+  let state = t.UPDATER_STORE.getState();
+  assert.equal(state.inspect.phase, 'loading');
+  assert.equal(state.inspect.retrying, true);
+  assert.equal(state.inspect.error.code, 'network');
+  assert.equal(state.inspectNonce, before.inspectNonce + 1);
+  assert.equal(t.retryInspect(), false);
+  // The overlay's follow-up INSPECT_LOADING must keep the retry state and error.
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_LOADING' });
+  state = t.UPDATER_STORE.getState();
+  assert.equal(state.inspect.phase, 'loading');
+  assert.equal(state.inspect.retrying, true);
+  assert.equal(state.inspect.error.code, 'network');
+
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_OK', info: { supported: false, code: 'manager-unavailable' } });
+  assert.equal(t.retryInspect(), true);
+  state = t.UPDATER_STORE.getState();
+  assert.equal(state.inspect.phase, 'loading');
+  assert.equal(state.inspect.retrying, true);
+  assert.equal(state.inspect.value.code, 'manager-unavailable');
+  assert.equal(t.updaterSurface(state).managerUnavailable, true);
+  assert.equal(t.updaterSurface(state).inspectRetrying, true);
+  assert.equal(t.retryInspect(), false);
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_LOADING' });
+  state = t.UPDATER_STORE.getState();
+  assert.equal(state.inspect.phase, 'loading');
+  assert.equal(state.inspect.retrying, true);
+  assert.equal(state.inspect.value.code, 'manager-unavailable');
+
+  const tr = (key, vars) => t.translate((name) => t.ZH[name], key, vars);
+  const model = t.sectionViewModel(state, tr);
+  assert.equal(model.kind, 'inspect-error');
+  assert.equal(model.canRetry, true);
+  assert.equal(model.retryBusy, true);
+
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_OK', info: supportedInfo() });
+  assert.equal(t.retryInspect(), false);
+});
+
+test('requestManualCheck marks only explicit manual runs and deduplicates the in-flight request', async () => {
+  const { test: t, context } = loadClient();
+  let calls = 0;
+  context.fetch = async () => {
+    calls += 1;
+    return { status: 200, text: async () => JSON.stringify({ ok: true, value: { status: 'up-to-date', checkedAt: Date.now() } }) };
+  };
+  assert.equal(t.requestManualCheck(), false);
+  t.UPDATER_STORE.dispatch({ type: 'DETAIL_MOUNT', name: '@acme/demo', target: { isConnected: true } });
+  assert.equal(t.requestManualCheck(), false);
+  t.UPDATER_STORE.dispatch({ type: 'INSPECT_OK', info: supportedInfo() });
+
+  assert.equal(t.requestManualCheck(), true);
+  let state = t.UPDATER_STORE.getState();
+  assert.equal(state.check.status, 'checking');
+  assert.equal(state.checkManual, true);
+  assert.equal(state.checkManualName, '@acme/demo');
+  assert.equal(t.manualToastKey(state), '');
+  assert.equal(t.requestManualCheck(), false);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  state = t.UPDATER_STORE.getState();
+  assert.equal(calls, 1);
+  assert.equal(state.check.status, 'up-to-date');
+  assert.equal(state.checkManual, true);
+  assert.equal(t.manualToastKey(state), '@acme/demo|1');
+
+  assert.equal(t.requestManualCheck(), true);
+  state = t.UPDATER_STORE.getState();
+  assert.equal(state.check.status, 'checking');
+  assert.equal(state.checkEpoch, 2);
+  assert.equal(t.manualToastKey(state), '');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  state = t.UPDATER_STORE.getState();
+  assert.equal(calls, 2);
+  assert.equal(state.check.status, 'up-to-date');
+  assert.equal(t.manualToastKey(state), '@acme/demo|2');
+});
+
+test('status section mirrors check state and limits first-screen warnings to blocking outcomes', () => {
+  const { test: t } = loadClient();
+  const tr = (key, vars) => t.translate((name) => t.ZH[name], key, vars);
+
+  let model = t.sectionViewModel(viewState(t, null), tr);
+  assert.equal(model.visible, true);
+  assert.equal(model.kind, 'idle');
+  assert.equal(model.title, t.ZH.idle);
+  assert.equal(model.warningText, '');
+
+  model = t.sectionViewModel(viewState(t, { status: 'checking' }), tr);
+  assert.equal(model.visible, true);
+  assert.equal(model.kind, 'checking');
+  assert.equal(model.tone, 'info');
+  assert.equal(model.busy, true);
+  assert.equal(model.title, t.ZH.statusChecking);
+  assert.equal(model.warningText, '');
+
+  model = t.sectionViewModel(viewState(t, { status: 'up-to-date', checkedAt: Date.now() }), tr);
+  assert.equal(model.kind, 'up-to-date');
+  assert.equal(model.tone, 'success');
+  assert.equal(model.title, t.ZH.statusUpToDate);
+  assert.match(model.sub, /^上次检查于 \d{2}:\d{2}$/);
+  assert.equal(model.warningText, '');
+  assert.equal(model.canRetry, false);
+  assert.equal('badgeLabel' in model, false);
+
+  // Update-job results stay in the modal; a failed job never leaks into the section.
+  const failedJob = t.sectionViewModel({
+    ...viewState(t, { status: 'up-to-date', checkedAt: Date.now() }),
+    job: runningJob({ state: 'failed', phase: 'done', output: 'SECRET-OUTPUT', error: { code: 'network', message: 'boom' } }),
+  }, tr);
+  assert.equal(failedJob.kind, 'up-to-date');
+  assert.equal(failedJob.warningText, '');
+  assert.equal(JSON.stringify(failedJob).includes('SECRET-OUTPUT'), false);
+
+  model = t.sectionViewModel(viewState(t, updateAvailable()), tr);
+  assert.equal(model.kind, 'update-available');
+  assert.equal(model.tone, 'info');
+  assert.equal(model.title, t.translate((name) => t.ZH[name], 'statusUpdateAvailable', { version: '1.2.0' }));
+  assert.equal(model.sub, '当前 1.0.0 → 1.2.0 · 目标提交 2222222');
+  assert.equal(model.warningText, '');
+  assert.ok(model.details.some((item) => item.label === t.ZH.targetCommitLabel
+    && item.value === '2'.repeat(40) && item.mono === true));
+  assert.ok(model.details.some((item) => item.label === t.ZH.updateSource && item.value === 'github:acme/demo'));
+
+  const blocked = {
+    status: 'blocked', bundle: updateAvailable().bundle, checkedAt: 1, code: 'incompatible',
+    detail: 'needs a newer DSH', requirements: { '@deepseek-ai/dsh': '^9.0.0' },
+    target: { version: '1.2.0', commit: '2'.repeat(40), branch: 'main' },
+  };
+  model = t.sectionViewModel(viewState(t, blocked), tr);
+  assert.equal(model.kind, 'blocked');
+  assert.equal(model.tone, 'warn');
+  assert.equal(model.title, t.ZH.sectionBlockedTitle);
+  assert.equal(model.sub, t.ZH.blockedIncompatible);
+  assert.equal(model.warningText, t.ZH.statusBlocked + ' — ' + t.ZH.blockedIncompatible);
+  assert.equal(model.warningTone, 'warn');
+  assert.equal(model.canRetry, false);
+  assert.ok(model.details.some((item) => item.label === t.ZH.requirementsLabel
+    && item.value.includes('@deepseek-ai/dsh ^9.0.0')));
+
+  model = t.sectionViewModel(viewState(t, { status: 'error', code: 'network', detail: 'offline' }), tr);
+  assert.equal(model.kind, 'error');
+  assert.equal(model.tone, 'error');
+  assert.equal(model.title, t.ZH.statusCheckError);
+  assert.equal(model.sub, t.ZH.errNetwork);
+  assert.equal(model.warningText, t.ZH.statusCheckError + ' — ' + t.ZH.errNetwork);
+  assert.equal(model.warningTone, 'error');
+  assert.equal(model.canRetry, true);
+  assert.equal(model.retryKind, 'check');
+  assert.ok(model.details.some((item) => item.label === t.ZH.rawDetailLabel && item.value === 'offline'));
+
+  model = t.sectionViewModel(viewState(t, { status: 'unsupported', code: 'npm' }), tr);
+  assert.equal(model.visible, false);
+  assert.equal(model.kind, 'hidden');
+  model = t.sectionViewModel(viewState(t, null, { info: { supported: false, code: 'npm' } }), tr);
+  assert.equal(model.visible, false);
+
+  model = t.sectionViewModel(viewState(t, null, {
+    inspect: { phase: 'failed', error: { code: 'network', message: 'offline' } },
+  }), tr);
+  assert.equal(model.visible, true);
+  assert.equal(model.kind, 'inspect-error');
+  assert.equal(model.tone, 'error');
+  assert.equal(model.warningTone, 'error');
+  assert.match(model.warningText, /无法连接更新服务/);
+  assert.equal(model.canRetry, true);
+  assert.equal(model.retryKind, 'inspect');
+
+  model = t.sectionViewModel(viewState(t, null, {
+    inspect: { phase: 'loading', error: { code: 'network', message: 'offline' } },
+  }), tr);
+  assert.equal(model.kind, 'inspect-error');
+  assert.equal(model.canRetry, true);
+  assert.equal(model.retryBusy, true);
+
+  model = t.sectionViewModel(viewState(t, null, { info: { supported: false, code: 'manager-unavailable' } }), tr);
+  assert.equal(model.kind, 'inspect-error');
+  assert.equal(model.warningText, t.ZH.errManagerUnavailable);
+  assert.equal(model.canRetry, true);
+  assert.equal(model.retryKind, 'inspect');
+
+  const pin = { commit: 'a'.repeat(40), version: '0.6.2', repo: { owner: 'mathangler', repo: 'dsh-plugin-updater' } };
+  const pinInfo = { supported: false, self: true, selfUnpinned: true, pin, pinDetail: 'verified' };
+  model = t.sectionViewModel(viewState(t, null, { activeName: t.SELF_NAME, info: pinInfo }), tr);
+  assert.equal(model.visible, true);
+  assert.equal(model.kind, 'self-pin');
+  assert.equal(model.tone, 'warn');
+  assert.equal(model.warningText, t.ZH.pinNeededDetail);
+  assert.equal(model.warningTone, 'warn');
+  assert.equal(model.canRetry, false);
+  assert.ok(model.details.some((item) => item.label === t.ZH.pinCurrentVersion && item.value === pin.commit));
+
+  const { pin: _pin, ...unverified } = pinInfo;
+  model = t.sectionViewModel(viewState(t, null, { activeName: t.SELF_NAME, info: unverified }), tr);
+  assert.equal(model.kind, 'self-pin');
+  assert.equal(model.tone, 'error');
+  assert.equal(model.warningText, t.ZH.selfUnpinned);
+  assert.equal(model.warningTone, 'error');
+  assert.equal(model.canRetry, false);
 });
 
 test('detail bridge mounts the active subject and keeps an update dialog alive across native refresh', () => {
